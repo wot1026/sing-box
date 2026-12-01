@@ -24,8 +24,5 @@ domain_suffix_set:
   - cdnjs.cloudflare.com
   - kelee.one
   # 错误监控/APM/风控，多租户 SaaS
-  - sentry.io
-  - datadoghq.com
-  - siftscience.com
   - safebrowsing.apple
   - egernlicense.com
