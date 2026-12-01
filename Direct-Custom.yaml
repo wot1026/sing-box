@@ -10,6 +10,7 @@ domain_suffix_set:
   - mvconf.f.360.cn
   - ampaeservices.com
   - yahoo.com
+  - jddebug.com
   # 红果短剧（字节系 CDN / 接口）
   - douyinvod.com
   - snssdk.com
