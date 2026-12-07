@@ -3,27 +3,11 @@
 
 host-suffix, wise.com, direct
 host-suffix, transferwise.com, direct
-host-suffix, mask.icloud.com, direct
-host-suffix, mask-h2.icloud.com, direct
-host-suffix, mask-api.icloud.com, direct
 host-suffix, apple-relay.cloudflare.com, direct
-host-suffix, mvconf.f.360.cn, direct
 host-suffix, ampaeservices.com, direct
 host-suffix, yahoo.com, direct
 host-suffix, jddebug.com, direct
-host-suffix, douyinvod.com, direct
 host-suffix, snssdk.com, direct
-host-suffix, byteimg.com, direct
-host-suffix, pstatp.com, direct
-host-suffix, ixigua.com, direct
-host-suffix, bytedance.com, direct
-host-suffix, zijieapi.com, direct
-host-suffix, douyincdn.com, direct
-host-suffix, bytecdn.cn, direct
-host-suffix, fqnovelpic.com, direct
-host-suffix, qznovelvod.com, direct
-host-suffix, vegslb.com, direct
-host-suffix, bdcgslb.com, direct
 host-suffix, 555yy2.com, direct
 host-suffix, jisuzyv.com, direct
 host-suffix, d62621.vip, direct
