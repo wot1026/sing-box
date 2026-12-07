@@ -27,14 +27,15 @@ jobs:
       - name: Install dependencies
         run: pip install pyyaml
 
-      - name: Create output directory
-        run: mkdir -p loon
+      - name: Create output directories
+        run: mkdir -p loon quantumultx
 
-      - name: Convert YAML rule sets to Surge/Loon format
+      - name: Convert YAML rule sets to Surge/Loon + Quantumult X formats
         run: |
           for name in Direct-Custom Reject-Custom Known-Global; do
             if [ -f "${name}.yaml" ]; then
-              python3 scripts/convert_to_surge.py "${name}.yaml" "loon/${name}.list"
+              python3 scripts/convert_to_surge.py "${name}.yaml" "loon/${name}.list" \
+                --qx "quantumultx/${name}.list"
             fi
           done
 
@@ -42,10 +43,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add loon/*.list
+          git add loon/*.list quantumultx/*.list
           if git diff --cached --quiet; then
             echo "No changes to commit"
           else
-            git commit -m "chore: auto-sync Loon rule files [skip ci]"
+            git commit -m "chore: auto-sync Loon/QX rule files [skip ci]"
             git push
           fi
