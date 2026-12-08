@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # =========================
 # 自用 sing-box 安装脚本
-# 协议: vless-argo(固定隧道) + hysteria2
+# 协议: vless-argo(固定隧道, 仅 Token) + hysteria2 (+ 可选 xray XHTTP-Argo)
 # 平台: Ubuntu / Debian (systemd)
-# 最后更新时间: 2026.11.23
+# 最后更新时间: 2026.12.08
 # =========================
 
 export LANG=en_US.UTF-8
@@ -27,6 +27,10 @@ SCRIPT_URL="https://raw.githubusercontent.com/wot1026/sing-box/main/sing-box.sh"
 ARGO_PORT="8001"
 
 SB_VERSION="1.13.19"
+XRAY_VERSION="26.11.9"   # 查询最新版本失败时的兜底版本
+xray_dir="${work_dir}/xray"
+xray_bin="${xray_dir}/xray"
+xray_conf="${xray_dir}/config.json"
 
 export CFIP=${CFIP:-'cf.877774.xyz'}
 export CFPORT=${CFPORT:-'443'}
@@ -614,12 +618,6 @@ EOF
     if $restore_backup; then
         if [ -f "${backup_dir}/tunnel.yml" ]; then
             cp "${backup_dir}/tunnel.yml" "${work_dir}/tunnel.yml"
-            sed -i "s|service: http://localhost:[0-9]*|service: http://localhost:${argo_port}|" \
-                "${work_dir}/tunnel.yml"
-        fi
-        if [ -f "${backup_dir}/tunnel.json" ]; then
-            cp "${backup_dir}/tunnel.json" "${work_dir}/tunnel.json"
-            chmod 600 "${work_dir}/tunnel.json"
         fi
         if [ -f "${backup_dir}/argo_token" ]; then
             cp "${backup_dir}/argo_token" "${work_dir}/argo_token"
@@ -771,23 +769,26 @@ EOF
 
 # ── 根据 tunnel.yml 重建 argo.service（用于恢复备份场景）──
 _rebuild_argo_service_from_tunnel_yml() {
-    # JSON 凭据模式：tunnel.yml 内含 credentials-file 字段
-    local is_json_mode=false
-    grep -q '^credentials-file:' "${work_dir}/tunnel.yml" 2>/dev/null && is_json_mode=true
+    # 旧版 JSON 凭据模式（tunnel.yml 含 credentials-file）已不再支持
+    if grep -q '^credentials-file:' "${work_dir}/tunnel.yml" 2>/dev/null; then
+        yellow "检测到旧版 JSON 凭据模式的隧道配置，该模式已不再支持"
+        yellow "请进入「Argo 隧道管理 → 配置固定隧道」改用 Token"
+        TUNNEL_TOKEN_MODE=true
+        return 1
+    fi
 
-    if ! $is_json_mode; then
-        # Token 模式
-        if [ ! -f "${work_dir}/argo_token" ]; then
-            local argo_domain
-            argo_domain=$(get_fixed_domain)
-            yellow "检测到 Token 模式的隧道备份，域名：${argo_domain}"
-            yellow "Token 文件缺失，请重新执行「Argo 隧道管理 → 配置固定隧道」输入 Token"
-            TUNNEL_TOKEN_MODE=true
-            return 1
-        fi
-        local argo_token
-        argo_token=$(cat "${work_dir}/argo_token")
-        cat > /etc/systemd/system/argo.service << EOF
+    if [ ! -f "${work_dir}/argo_token" ]; then
+        local argo_domain
+        argo_domain=$(get_fixed_domain)
+        yellow "检测到 Token 模式的隧道备份，域名：${argo_domain}"
+        yellow "Token 文件缺失，请重新执行「Argo 隧道管理 → 配置固定隧道」输入 Token"
+        TUNNEL_TOKEN_MODE=true
+        return 1
+    fi
+
+    local argo_token
+    argo_token=$(cat "${work_dir}/argo_token")
+    cat > /etc/systemd/system/argo.service << EOF
 [Unit]
 Description=Cloudflare Tunnel
 After=network.target
@@ -803,34 +804,8 @@ RestartSec=5s
 [Install]
 WantedBy=multi-user.target
 EOF
-        TUNNEL_FULLY_RESTORED=true
-        return 0
-    fi
-
-    # JSON 凭据模式：tunnel.yml 已含 credentials-file，直接用
-    if [ -f "${work_dir}/tunnel.json" ]; then
-        cat > /etc/systemd/system/argo.service << EOF
-[Unit]
-Description=Cloudflare Tunnel
-After=network.target
-
-[Service]
-Type=simple
-NoNewPrivileges=yes
-TimeoutStartSec=0
-ExecStart=/etc/sing-box/argo tunnel --edge-ip-version auto --protocol $(get_argo_proto) --config ${work_dir}/tunnel.yml run
-Restart=on-failure
-RestartSec=5s
-
-[Install]
-WantedBy=multi-user.target
-EOF
-        TUNNEL_FULLY_RESTORED=true
-        return 0
-    fi
-
-    yellow "隧道配置文件存在但缺少凭据，请重新配置固定隧道"
-    return 1
+    TUNNEL_FULLY_RESTORED=true
+    return 0
 }
 
 # ── 服务管理 ──────────────────────────────────────
@@ -965,6 +940,7 @@ EOF
 
     # 追加备用协议链接（TUIC / Reality / AnyTLS，未安装则跳过）
     append_extra_protocol_links "$server_ip" "$node_prefix"
+    append_xhttp_argo_links "$node_prefix"
 
     echo ""
     while IFS= read -r line; do
@@ -1181,64 +1157,43 @@ change_config() {
                 red "端口 ${new_port} 已被占用，请换一个"; sleep 1; return 0
             fi
 
-            # Token 模式下，本地端口和 Cloudflare Dashboard 后端配置是分离的，
-            # sed 无法同步修改 Dashboard 侧配置，必须用户手动去 Dashboard 改，
+            # Token 模式下，本地端口和 Cloudflare 面板里的后端配置是分离的，
+            # 脚本无法同步修改面板侧，必须用户手动去面板改，
             # 因此这里在写入配置前先强制确认，避免节点静默失效。
-            # 判断逻辑改为跟 _rebuild_argo_service_from_tunnel_yml 一致的语义判断
-            # （tunnel.yml 是否含 credentials-file 字段），不再依赖文件是否存在——
-            # 后者会被模式切换后残留的旧凭据文件（如切了 JSON 模式但 argo_token
-            # 没删）误导，导致误判成 Token 模式或漏判。
-            local is_token_mode=false
-            if [ -f "${work_dir}/tunnel.yml" ] && ! grep -q '^credentials-file:' "${work_dir}/tunnel.yml" 2>/dev/null; then
-                is_token_mode=true
-            fi
+            local _has_tunnel=false
+            is_fixed_tunnel_configured && _has_tunnel=true
 
-            if $is_token_mode; then
-                yellow "\n⚠ 检测到 Token 模式固定隧道"
-                yellow "本地端口修改后，还需要手动前往 Cloudflare Dashboard"
-                yellow "将该隧道的后端端口（Public Hostname → Service）改为 ${new_port}"
-                yellow "在改完 Dashboard 配置之前，VLESS 节点会连接失败\n"
+            if $_has_tunnel; then
+                yellow "\n⚠ 本地端口修改后，还需要手动前往 Cloudflare 面板"
+                yellow "将该隧道 WS 规则的后端端口（Public Hostname → Service）改为 ${new_port}"
+                yellow "在改完面板配置之前，VLESS 节点会连接失败\n"
                 reading "是否已确认要继续修改本地端口？(y/n): " confirm_token
                 if [[ "$confirm_token" != [yY] ]]; then
                     purple "已取消端口修改\n"; sleep 1; return 0
                 fi
             fi
 
-            local _vless_bak _tunnel_yml_bak
+            local _vless_bak
             _vless_bak=$(mktemp) && cp "$inbounds_file" "$_vless_bak" || { red "备份配置文件失败，已取消"; sleep 2; return 0; }
-            if [ -f "${work_dir}/tunnel.yml" ] && ! $is_token_mode; then
-                _tunnel_yml_bak=$(mktemp) && cp "${work_dir}/tunnel.yml" "$_tunnel_yml_bak"
-            fi
 
             if ! jq --argjson p "$new_port" \
                 '(.inbounds[] | select(.tag=="vless-ws") | .listen_port) = $p' \
                 "$inbounds_file" | write_json_atomic "$inbounds_file"; then
-                rm -f "$_vless_bak" "$_tunnel_yml_bak"
+                rm -f "$_vless_bak"
                 red "配置写入失败"; sleep 1; return 0
             fi
 
-            if [ -f "${work_dir}/tunnel.yml" ]; then
-                if $is_token_mode; then
-                    yellow "⚠ 请立即前往 Cloudflare Dashboard 将后端端口改为 ${new_port}，否则节点无法连接"
-                else
-                    sed -i "s|service: http://localhost:[0-9]*|service: http://localhost:${new_port}|" \
-                        "${work_dir}/tunnel.yml"
-                fi
-            fi
+            $_has_tunnel && yellow "⚠ 请立即前往 Cloudflare 面板将后端端口改为 ${new_port}，否则节点无法连接"
             if restart_singbox; then
                 if restart_argo; then
-                    rm -f "$_vless_bak" "$_tunnel_yml_bak"
+                    rm -f "$_vless_bak"
                     get_info
                     green "\nVLESS-Argo 端口已修改为：${new_port}\n"
                 else
-                    # sing-box 重启成功但 argo 隧道重启失败：新端口对隧道来说
-                    # 是"半生效"状态（本地监听已切到新端口，但 argo 侧转发不通），
-                    # 节点立即不可用。既然本次改动已经具备事务式回滚能力，这里
-                    # 不能只报错了事，要把 inbounds.json / tunnel.yml 都恢复到
-                    # 旧端口，再重启 sing-box + argo，尽量拉回到改动前的可用状态。
+                    # sing-box 重启成功但 argo 隧道重启失败：新端口对隧道来说是"半生效"状态，
+                    # 节点立即不可用，这里把 inbounds.json 恢复到旧端口并重启，尽量拉回改动前的可用状态。
                     yellow "sing-box 已重启，但 argo 隧道重启失败，正在回滚端口配置…"
                     mv "$_vless_bak" "$inbounds_file"
-                    [ -n "$_tunnel_yml_bak" ] && [ -f "$_tunnel_yml_bak" ] && mv "$_tunnel_yml_bak" "${work_dir}/tunnel.yml"
                     if restart_singbox; then
                         if restart_argo; then
                             red "\n已回滚到端口 ${old_port}，argo 隧道已恢复，请排查后重试\n"
@@ -1252,7 +1207,6 @@ change_config() {
             else
                 yellow "sing-box 重启失败，正在回滚端口配置…"
                 mv "$_vless_bak" "$inbounds_file"
-                [ -n "$_tunnel_yml_bak" ] && [ -f "$_tunnel_yml_bak" ] && mv "$_tunnel_yml_bak" "${work_dir}/tunnel.yml"
                 if restart_singbox; then
                     red "\n已回滚到端口 ${old_port}，请排查后重试\n"
                 else
@@ -2509,6 +2463,341 @@ append_extra_protocol_links() {
     fi
 }
 
+# =========================================================
+# XHTTP-Argo（xray）
+# 只为「Argo 隧道后的 VLESS+XHTTP 入站」引入 xray：
+#   - sing-box 上游没有 XHTTP transport，所以这一个入站交给 xray；
+#   - 其余协议（WS / hy2 / TUIC / Reality / AnyTLS）仍由 sing-box 负责，互不影响；
+#   - xray 只监听 127.0.0.1，经现有 cloudflared 隧道接入，无需放行防火墙端口；
+#   - 配置独立放在 ${xray_dir}，不能放进 conf_dir：sing-box 以 -C 加载整个目录，
+#     xray 的 json 混进去会被当成 sing-box 配置读取而导致启动失败。
+# =========================================================
+check_xray()   { check_service "xray" "${xray_bin}"; }
+start_xray()   { manage_service "xray" "start"; }
+stop_xray()    { manage_service "xray" "stop"; }
+restart_xray() { manage_service "xray" "restart"; }
+
+# detect_arch 的 amd64/arm64 → xray 发布包的架构命名
+_xray_arch() {
+    local a
+    a=$(detect_arch) || return 1
+    case "$a" in
+        amd64) echo 64 ;;
+        arm64) echo arm64-v8a ;;
+        *)     return 1 ;;
+    esac
+}
+
+# 通过 releases/latest 的重定向取最新版本号（不走 API，避免未认证限流；无需 jq）
+get_latest_xray_version() {
+    curl -fsSLI -o /dev/null -w '%{url_effective}' \
+        "https://github.com/XTLS/Xray-core/releases/latest" 2>/dev/null \
+        | sed -n 's|.*/tag/v\([0-9][0-9.]*\)$|\1|p'
+}
+
+# 用法：download_xray <version> <dest>   下载 → SHA256 校验 → 解压出 xray 二进制到 dest
+download_xray() {
+    local version="$1" dest="$2"
+    local xarch zipname base_url tmp_dir expect actual
+    xarch=$(_xray_arch) || return 1
+    zipname="Xray-linux-${xarch}.zip"
+    base_url="https://github.com/XTLS/Xray-core/releases/download/v${version}"
+    tmp_dir=$(mktemp -d) || { red "创建临时目录失败"; return 1; }
+
+    yellow "正在下载 xray v${version}..."
+    curl -fsSLo "${tmp_dir}/${zipname}" "${base_url}/${zipname}" \
+        || { red "xray 下载失败"; rm -rf "$tmp_dir"; return 1; }
+
+    expect=$(curl -fsSL "${base_url}/${zipname}.dgst" 2>/dev/null \
+        | awk -F'= *' '/^SHA2-256/{print $2}' | tr -d '[:space:]')
+    if [ -z "$expect" ]; then
+        yellow "未能获取官方校验文件，跳过 SHA256 校验"
+    else
+        actual=$(sha256sum "${tmp_dir}/${zipname}" | awk '{print $1}')
+        if [ "$expect" != "$actual" ]; then
+            red "xray 校验失败（SHA256 不一致），已取消"
+            rm -rf "$tmp_dir"; return 1
+        fi
+    fi
+
+    unzip -o -q "${tmp_dir}/${zipname}" xray -d "$tmp_dir" \
+        || { red "解压失败"; rm -rf "$tmp_dir"; return 1; }
+    mv "${tmp_dir}/xray" "$dest" \
+        || { red "移动文件失败"; rm -rf "$tmp_dir"; return 1; }
+    rm -rf "$tmp_dir"
+    chmod +x "$dest"
+    chown root:root "$dest"
+}
+
+# 用法：_xray_write_config <port> <uuid> <path>
+_xray_write_config() {
+    local port="$1" uuid="$2" path="$3"
+    jq -n --argjson port "$port" --arg uuid "$uuid" --arg path "$path" '{
+        log: {loglevel: "warning"},
+        inbounds: [{
+            tag: "xhttp-argo",
+            listen: "127.0.0.1",
+            port: $port,
+            protocol: "vless",
+            settings: {clients: [{id: $uuid}], decryption: "none"},
+            streamSettings: {
+                network: "xhttp",
+                security: "none",
+                xhttpSettings: {path: $path, mode: "auto"}
+            }
+        }],
+        outbounds: [{tag: "direct", protocol: "freedom"}]
+    }' | write_json_atomic "$xray_conf"
+}
+
+_xray_port() { jq -r '.inbounds[0].port // empty' "$xray_conf" 2>/dev/null; }
+_xray_path() { jq -r '.inbounds[0].streamSettings.xhttpSettings.path // empty' "$xray_conf" 2>/dev/null; }
+_xray_uuid() { jq -r '.inbounds[0].settings.clients[0].id // empty' "$xray_conf" 2>/dev/null; }
+
+_xray_write_service() {
+    cat > /etc/systemd/system/xray.service << EOF
+[Unit]
+Description=Xray (XHTTP-Argo)
+After=network.target
+
+[Service]
+Type=simple
+NoNewPrivileges=yes
+ExecStart=${xray_bin} run -c ${xray_conf}
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=infinity
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+_xray_cleanup() {
+    systemctl stop xray 2>/dev/null
+    systemctl disable xray 2>/dev/null
+    rm -f /etc/systemd/system/xray.service
+    systemctl daemon-reload
+    rm -rf "${xray_dir}"
+}
+
+# Token 模式下 ingress 在 Cloudflare 面板里配置，脚本无法代改，这里只打印该怎么配
+print_argo_dashboard_hint() {
+    local domain ws_port ws_path xr_port xr_path
+    domain=$(get_fixed_domain)
+    [ -z "$domain" ] && return 0
+    ws_port=$(jq -r '.inbounds[] | select(.tag=="vless-ws") | .listen_port' "${conf_dir}/inbounds.json" 2>/dev/null)
+    ws_path=$(jq -r '.inbounds[] | select(.tag=="vless-ws") | .transport.path' "${conf_dir}/inbounds.json" 2>/dev/null)
+    ws_path="/${ws_path#/}"
+
+    yellow "\nCloudflare 面板 → Zero Trust → Networks → Tunnels → 该隧道 → Public Hostname"
+    yellow "同一个域名 ${domain} 下按 Path 分流，从上到下依次匹配：\n"
+    if [ -s "$xray_conf" ]; then
+        xr_port=$(_xray_port); xr_path=$(_xray_path)
+        skyblue "  Path: ^${xr_path}   →  HTTP  localhost:${xr_port}   （XHTTP；末尾不要加 \$，会话 ID 会追加在 path 后面）"
+    fi
+    skyblue "  Path: ^${ws_path}   →  HTTP  localhost:${ws_port}   （WS）"
+    yellow "  最后保留 Cloudflare 默认的 http_status:404 兜底\n"
+    yellow "注意：如果 WS 那条规则没有 Path，它会吃掉所有请求，必须给它补上 Path，或把它排在 XHTTP 规则之后\n"
+}
+
+# 追加 XHTTP-Argo 的 H3 / H2 两条客户端链接（同一入站，仅 alpn 不同）
+# 用法：append_xhttp_argo_links <node_prefix>
+append_xhttp_argo_links() {
+    local node_prefix="$1"
+    [ -s "$xray_conf" ] || return 0
+    is_fixed_tunnel_configured || return 0
+
+    local domain uuid xpath _port enc_path
+    domain=$(get_fixed_domain)
+    uuid=$(_xray_uuid)
+    xpath=$(_xray_path)
+    if [ -z "$domain" ] || [ -z "$uuid" ] || [ -z "$xpath" ]; then
+        yellow "XHTTP-Argo 配置字段缺失，跳过生成该节点链接"
+        return 0
+    fi
+
+    _port="${CFPORT:-443}"
+    [[ "$_port" =~ ^[0-9]+$ ]] || _port="443"
+    enc_path="${xpath//\//%2F}"
+
+    {
+        echo ""
+        echo "───── XHTTP-Argo（xray，经 Cloudflare 隧道）─────"
+        echo "vless://${uuid}@${CFIP}:${_port}?encryption=none&security=tls&alpn=h3&sni=${domain}&fp=chrome&type=xhttp&mode=auto&host=${domain}&path=${enc_path}#${node_prefix} argo-xhttp-h3"
+        echo "vless://${uuid}@${CFIP}:${_port}?encryption=none&security=tls&alpn=h2&sni=${domain}&fp=chrome&type=xhttp&mode=auto&host=${domain}&path=${enc_path}#${node_prefix} argo-xhttp-h2"
+    } >> "${client_dir}"
+}
+
+add_xhttp_argo() {
+    if [ -f "$xray_bin" ] && [ -s "$xray_conf" ]; then
+        yellow "XHTTP-Argo 已安装"; return 0
+    fi
+    [ -s "${conf_dir}/inbounds.json" ] || { yellow "请先安装 sing-box"; return 0; }
+    is_fixed_tunnel_configured || { yellow "请先到「Argo 隧道管理 → 配置固定隧道」配置 Token 隧道"; return 0; }
+
+    install_packages unzip || { red "unzip 安装失败，请检查网络或软件源"; return 1; }
+
+    local uuid port xpath ver
+    uuid=$(jq -r '.inbounds[] | select(.tag=="vless-ws") | .users[0].uuid' "${conf_dir}/inbounds.json" 2>/dev/null)
+    if ! [[ "$uuid" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+        red "无法从 inbounds.json 读取 UUID，已取消"; return 1
+    fi
+
+    mkdir -p "$xray_dir" && chmod 700 "$xray_dir"
+
+    yellow "正在查询 xray 最新版本…"
+    ver=$(get_latest_xray_version)
+    if [ -z "$ver" ]; then
+        yellow "无法获取最新版本，使用脚本内置版本 ${XRAY_VERSION}"
+        ver="$XRAY_VERSION"
+    fi
+    download_xray "$ver" "$xray_bin" || { rm -rf "$xray_dir"; return 1; }
+
+    port=$(pick_free_tcp_port) || { red "无法分配空闲 TCP 端口"; rm -rf "$xray_dir"; return 1; }
+    xpath="/${uuid}-xhttp"
+
+    _xray_write_config "$port" "$uuid" "$xpath" || { red "写入 xray 配置失败"; rm -rf "$xray_dir"; return 1; }
+    if ! "$xray_bin" run -test -c "$xray_conf" >/dev/null 2>&1; then
+        red "xray 配置校验未通过，已取消"; rm -rf "$xray_dir"; return 1
+    fi
+
+    _xray_write_service
+    systemctl daemon-reload
+    systemctl enable xray >/dev/null 2>&1 \
+        || yellow "⚠ xray 设置开机自启失败，请检查：systemctl status xray"
+    if ! start_xray; then
+        red "xray 启动失败，已回滚，请检查网络/端口后重试"
+        _xray_cleanup
+        return 1
+    fi
+
+    get_info
+    green "\nXHTTP-Argo 已安装（xray v${ver}，本地端口 ${port}，仅监听 127.0.0.1）"
+    print_argo_dashboard_hint
+}
+
+remove_xhttp_argo() {
+    if [ ! -f "$xray_bin" ] && [ ! -s "$xray_conf" ]; then
+        yellow "XHTTP-Argo 未安装"; return 0
+    fi
+    reading "确认卸载 XHTTP-Argo（xray）？WS / hy2 等其他节点不受影响 (y/n): " confirm
+    [[ "$confirm" != [yY] ]] && { purple "已取消\n"; return 0; }
+    _xray_cleanup
+    [ -s "${conf_dir}/inbounds.json" ] && get_info
+    green "\nXHTTP-Argo 已卸载"
+    yellow "请到 Cloudflare 面板删除该域名下 XHTTP 那条 Public Hostname 规则\n"
+}
+
+# ── 升级 xray（思路同 upgrade_singbox，替换前先用新二进制校验现有配置）──
+upgrade_xray() {
+    check_xray &>/dev/null
+    [ $? -eq 2 ] && { yellow "xray 尚未安装！"; sleep 1; return 0; }
+
+    local current_ver latest_ver confirm tmp_dest
+    current_ver=$("$xray_bin" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+    yellow "当前版本: ${current_ver:-未知}"
+
+    yellow "正在查询最新版本…"
+    latest_ver=$(get_latest_xray_version)
+    if [ -z "$latest_ver" ]; then
+        yellow "无法获取最新版本，将使用脚本内置版本 ${XRAY_VERSION}"
+        latest_ver="$XRAY_VERSION"
+    else
+        green "最新版本: ${latest_ver}"
+    fi
+
+    if [ "$current_ver" = "$latest_ver" ]; then
+        green "已是最新版 ${latest_ver}，无需升级\n"
+        return 0
+    fi
+
+    reading "确认升级到 v${latest_ver}？(y/n): " confirm
+    [[ "$confirm" != [yY] ]] && { purple "已取消\n"; return 0; }
+
+    tmp_dest=$(mktemp)
+    if ! download_xray "$latest_ver" "$tmp_dest"; then
+        rm -f "$tmp_dest"
+        red "下载失败，请检查网络"
+        return 0
+    fi
+
+    # 先用新二进制校验现有配置，不兼容就不替换，省去一次回滚
+    if ! "$tmp_dest" run -test -c "$xray_conf" >/dev/null 2>&1; then
+        rm -f "$tmp_dest"
+        red "新版本无法通过现有配置校验，已取消升级（服务未受影响）"
+        return 0
+    fi
+
+    if ! stop_xray; then
+        rm -f "$tmp_dest"
+        red "xray 停止失败，已取消升级（请先检查：journalctl -u xray -n 50 --no-pager）"
+        return 0
+    fi
+
+    cp "$xray_bin" "${xray_bin}.bak"
+    if mv "$tmp_dest" "$xray_bin" && \
+       chmod +x "$xray_bin" && \
+       chown root:root "$xray_bin" && \
+       "$xray_bin" version &>/dev/null; then
+        if start_xray; then
+            rm -f "${xray_bin}.bak"
+            green "\nxray 已升级至 v${latest_ver}\n"
+            "$xray_bin" version | head -1
+        else
+            red "\n新版本二进制已就位，但服务启动失败，正在自动回滚到升级前版本…"
+            mv "${xray_bin}.bak" "$xray_bin"
+            if start_xray; then
+                red "已自动回滚到旧版本，请检查：journalctl -u xray -n 50 --no-pager\n"
+            else
+                red "回滚后服务仍无法启动，请检查：journalctl -u xray -n 50 --no-pager\n"
+            fi
+        fi
+    else
+        red "升级失败，正在回滚…"
+        mv "${xray_bin}.bak" "$xray_bin"
+        if start_xray; then
+            red "已回滚到旧版本，请检查网络或稍后重试\n"
+        else
+            red "回滚后服务仍无法启动，请检查：journalctl -u xray -n 50 --no-pager\n"
+        fi
+    fi
+    return 0
+}
+
+# ── XHTTP-Argo 管理菜单 ───────────────────────────
+manage_xhttp_argo() {
+    local xr_status
+    while true; do
+        xr_status=$(check_xray 2>&1)
+        clear; echo ""
+        green "=== XHTTP-Argo (xray) === 状态: ${xr_status}\n"
+        green  "1. 安装 XHTTP-Argo"
+        green  "2. 启动 xray"
+        green  "3. 停止 xray"
+        green  "4. 重启 xray"
+        green  "5. 查看节点链接"
+        green  "6. 升级 xray"
+        green  "7. 显示 Cloudflare 面板配置说明"
+        red    "8. 卸载 XHTTP-Argo"
+        purple "0. 返回主菜单"
+        skyblue "————"
+        reading "\n请输入选择: " choice
+        case "$choice" in
+            1) add_xhttp_argo; read -n1 -s -r -p $'\033[1;91m按任意键返回…\033[0m' || return; echo "" ;;
+            2) start_xray; sleep 1 ;;
+            3) stop_xray; sleep 1 ;;
+            4) restart_xray; sleep 1 ;;
+            5) check_nodes; read -n1 -s -r -p $'\033[1;91m按任意键返回…\033[0m' || return; echo "" ;;
+            6) upgrade_xray; read -n1 -s -r -p $'\033[1;91m按任意键返回…\033[0m' || return; echo "" ;;
+            7) print_argo_dashboard_hint; read -n1 -s -r -p $'\033[1;91m按任意键返回…\033[0m' || return; echo "" ;;
+            8) remove_xhttp_argo; read -n1 -s -r -p $'\033[1;91m按任意键返回…\033[0m' || return; echo "" ;;
+            0) return ;;
+            *) red "无效选项！"; sleep 1 ;;
+        esac
+    done
+}
+
 # ── 升级 sing-box ─────────────────────────────────
 upgrade_singbox() {
     check_singbox &>/dev/null
@@ -2588,12 +2877,7 @@ upgrade_singbox() {
 # ── 配置固定 Argo 隧道 ────────────────────────────
 configure_fixed_tunnel() {
     clear
-    if ! command_exists jq; then
-        red "缺少依赖 jq，无法解析 JSON 凭据，请先安装 sing-box（会自动装好 jq）或手动安装 jq"
-        return 0
-    fi
-    yellow "\n固定隧道支持 JSON 凭据或 Token 两种方式"
-    yellow "JSON 获取：https://fscarmen.cloudflare.now.cc\n"
+    yellow "\n固定隧道仅支持 Token 方式（Cloudflare Zero Trust → Networks → Tunnels，创建隧道后复制 Token）\n"
 
     local argo_domain argo_auth
     reading "\n请输入 Argo 域名: " argo_domain
@@ -2603,72 +2887,22 @@ configure_fixed_tunnel() {
         red "域名格式不合法"; return 0
     fi
 
-    reading "\n请输入 Argo 密钥（Token 或 JSON）: " argo_auth
-    [ -z "$argo_auth" ] && { red "密钥不能为空"; return 0; }
-
-    local current_argo_port
-    current_argo_port=$(jq -r '.inbounds[] | select(.tag=="vless-ws") | .listen_port' "${conf_dir}/inbounds.json" 2>/dev/null)
-    [[ "$current_argo_port" =~ ^[0-9]+$ ]] || current_argo_port="${ARGO_PORT}"
-    yellow "当前 VLESS 端口: ${current_argo_port}\n"
+    reading "\n请输入 Argo Token: " argo_auth
+    [ -z "$argo_auth" ] && { red "Token 不能为空"; return 0; }
 
     if [[ "$argo_auth" =~ TunnelSecret ]]; then
-        # 先验证 JSON 格式合法且包含必要字段，再落盘，避免写入坏文件。
-        if ! echo "$argo_auth" | jq empty 2>/dev/null; then
-            red "输入内容不是合法 JSON，请重新检查后粘贴"; return 0
-        fi
-        local tunnel_id
-        tunnel_id=$(echo "$argo_auth" \
-            | jq -r '(.TunnelID // .tunnelID // .tunnel_id) // empty' 2>/dev/null)
-        local tunnel_secret
-        tunnel_secret=$(echo "$argo_auth" \
-            | jq -r '(.TunnelSecret // .tunnelSecret // .tunnel_secret) // empty' 2>/dev/null)
-        if [ -z "$tunnel_id" ] || [ -z "$tunnel_secret" ]; then
-            red "JSON 中未找到 TunnelID 或 TunnelSecret 字段，请检查凭据格式"; return 0
-        fi
-        # 写入 JSON 模式前先清掉 Token 模式可能残留的 argo_token，避免
-        # change_config 等处依赖"文件是否存在"判断模式时被旧文件误导，
-        # 导致以为还是 Token 模式、走错分支（改端口静默失效等问题）。
-        rm -f "${work_dir}/argo_token"
-        echo "$argo_auth" > "${work_dir}/tunnel.json"
-        chmod 600 "${work_dir}/tunnel.json"
+        red "JSON 凭据模式已不再支持，请在 Cloudflare 面板里使用 Token 方式"; return 0
+    fi
+    if ! [[ "$argo_auth" =~ ^[A-Za-z0-9+/=._-]{30,500}$ ]]; then
+        red "Token 格式不匹配（请确认是有效 Token）"; return 0
+    fi
 
-        cat > "${work_dir}/tunnel.yml" << EOF
-tunnel: ${tunnel_id}
-credentials-file: ${work_dir}/tunnel.json
-protocol: $(get_argo_proto)
-
-ingress:
-  - hostname: ${argo_domain}
-    service: http://localhost:${current_argo_port}
-    originRequest:
-      noTLSVerify: true
-  - service: http_status:404
-EOF
-
-        cat > /etc/systemd/system/argo.service << EOF
-[Unit]
-Description=Cloudflare Tunnel
-After=network.target
-
-[Service]
-Type=simple
-NoNewPrivileges=yes
-TimeoutStartSec=0
-ExecStart=/etc/sing-box/argo tunnel --edge-ip-version auto --protocol $(get_argo_proto) --config ${work_dir}/tunnel.yml run
-Restart=on-failure
-RestartSec=5s
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-    elif [[ "$argo_auth" =~ ^[A-Za-z0-9+/=._-]{30,500}$ ]]; then
-        # 写入 Token 模式前先清掉 JSON 模式可能残留的 tunnel.json，理由同上。
-        rm -f "${work_dir}/tunnel.json"
-        printf '# token mode\nhostname: %s\n' "$argo_domain" > "${work_dir}/tunnel.yml"
-        echo "$argo_auth" > "${work_dir}/argo_token"
-        chmod 600 "${work_dir}/argo_token"
-        cat > /etc/systemd/system/argo.service << EOF
+    # 清掉旧版 JSON 模式可能残留的凭据文件
+    rm -f "${work_dir}/tunnel.json"
+    printf '# token mode\nhostname: %s\n' "$argo_domain" > "${work_dir}/tunnel.yml"
+    echo "$argo_auth" > "${work_dir}/argo_token"
+    chmod 600 "${work_dir}/argo_token"
+    cat > /etc/systemd/system/argo.service << EOF
 [Unit]
 Description=Cloudflare Tunnel
 After=network.target
@@ -2684,9 +2918,6 @@ RestartSec=5s
 [Install]
 WantedBy=multi-user.target
 EOF
-    else
-        red "密钥格式不匹配（请确认是 JSON 凭据或有效 Token）"; return 0
-    fi
 
     systemctl daemon-reload
     if ! systemctl enable argo; then
@@ -2696,6 +2927,7 @@ EOF
         sleep 2
         get_info
         green "\n固定隧道配置完成，域名：${argo_domain}\n"
+        print_argo_dashboard_hint
         return 0
     else
         red "\n隧道配置已写入，但 argo 服务重启失败，节点当前不可用"
@@ -2753,8 +2985,6 @@ set_argo_protocol() {
 
     echo "$new" > "$argo_proto_file"
     chmod 600 "$argo_proto_file"
-    # JSON 模式的 tunnel.yml 里也有 protocol 行，保持一致（命令行参数优先，这里只是避免两处不一致）
-    sed -i "s/^protocol:.*/protocol: ${new}/" "${work_dir}/tunnel.yml" 2>/dev/null
     systemctl daemon-reload
     if restart_argo; then
         rm -f "$unit_bak"
@@ -2766,7 +2996,6 @@ set_argo_protocol() {
     yellow "argo 重启失败，正在回滚到 ${cur}…"
     cp "$unit_bak" "$unit"; rm -f "$unit_bak"
     echo "$cur" > "$argo_proto_file"
-    sed -i "s/^protocol:.*/protocol: ${cur}/" "${work_dir}/tunnel.yml" 2>/dev/null
     systemctl daemon-reload
     if restart_argo; then
         red "已回滚到 ${cur}，请检查：journalctl -u argo -n 50 --no-pager"
@@ -2847,7 +3076,6 @@ _do_uninstall_core() {
         [ -f "${work_dir}/cert.pem" ]        && cp "${work_dir}/cert.pem"        "${backup_dir}/cert.pem"
         [ -f "${work_dir}/private.key" ]     && cp "${work_dir}/private.key"     "${backup_dir}/private.key"
         [ -f "${work_dir}/tunnel.yml" ]      && cp "${work_dir}/tunnel.yml"      "${backup_dir}/tunnel.yml"
-        [ -f "${work_dir}/tunnel.json" ]     && cp "${work_dir}/tunnel.json"     "${backup_dir}/tunnel.json"
         [ -f "${work_dir}/cf.env" ]          && cp "${work_dir}/cf.env"          "${backup_dir}/cf.env"
         [ -f "${work_dir}/argo_token" ]      && cp "${work_dir}/argo_token"      "${backup_dir}/argo_token"
         [ -f "${work_dir}/argo_proto" ]      && cp "${work_dir}/argo_proto"      "${backup_dir}/argo_proto"
@@ -2924,10 +3152,10 @@ _do_uninstall_core() {
         sysctl --system >/dev/null 2>&1
     fi
 
-    systemctl stop    sing-box argo 2>/dev/null
-    systemctl disable sing-box argo 2>/dev/null
+    systemctl stop    sing-box argo xray 2>/dev/null
+    systemctl disable sing-box argo xray 2>/dev/null
     systemctl daemon-reload
-    rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/argo.service
+    rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/argo.service /etc/systemd/system/xray.service
 
     local hy2_port
     hy2_port=$(jq -r '.inbounds[] | select(.type=="hysteria2") | .listen_port' \
@@ -3647,6 +3875,7 @@ menu() {
     purple "12. 网络调优 (BBR)"
     echo   "==============="
     green  "13. 备用协议管理 (TUIC/Reality/AnyTLS)"
+    green  "14. XHTTP-Argo 管理 (xray)"
     echo   "==============="
     red    "0. 退出脚本"
     echo   "==========="
@@ -4132,7 +4361,7 @@ case "$1" in
     "")
         while true; do
             menu
-            reading "请输入选择(0-13): " choice
+            reading "请输入选择(0-14): " choice
             echo ""
             need_pause=true
             case "$choice" in
@@ -4174,8 +4403,11 @@ case "$1" in
                 13)
                     if manage_extra_protocols; then need_pause=true; else need_pause=false; fi
                     ;;
+                14)
+                    manage_xhttp_argo; need_pause=false
+                    ;;
                 0) exit 0 ;;
-                *) red "无效选项，请输入 0-13" ;;
+                *) red "无效选项，请输入 0-14" ;;
             esac
             [ "$need_pause" = true ] && { read -n1 -s -r -p $'\033[1;91m按任意键返回…\033[0m' || exit 0; }
             echo ""
