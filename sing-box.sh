@@ -299,10 +299,8 @@ write_json_atomic() {
         rm -f "$tmp"
         return 1
     fi
-    # 注意：真实 jq 对完全空的输入，`jq empty` 会因为一次都没有解析到值、
-    # 也就一次都没有报错而返回 0（并非"空输入=非法"）。所以必须先单独判断
-    # 是否为空文件，不能只靠 jq empty，否则上游 jq 因文件损坏/过滤器出错
-    # 而输出空流时，会被当作"合法"写入，把目标文件清空。
+    # 真实 jq 对完全空输入的 `jq empty` 返回 0，故必须先单独判断空文件，
+    # 否则上游输出空流（文件损坏/过滤器出错）会被当作合法并清空目标文件。
     if [ ! -s "$tmp" ]; then
         red "生成的 JSON 内容为空，未写入：${dest}"
         rm -f "$tmp"
@@ -395,9 +393,7 @@ install_singbox() {
             hy2_password="$uuid"
         fi
 
-        # 端口字段统一走 _creds_field_valid ... port（数字 + 1-65535 范围校验），
-        # 不再自己手写纯数字正则——避免备份损坏成 99999 这类超出范围的值时
-        # 被误判为合法端口，进而被写进防火墙规则和 sing-box 配置。
+        # 端口统一走 _creds_field_valid ... port（数字 + 1-65535），避免损坏备份里的越界端口被写进防火墙/配置。
         if [ -z "$uuid" ] || [ "$uuid" = "null" ] \
            || [ -z "$vless_path" ] || [ "$vless_path" = "null" ] \
            || ! _creds_field_valid "$hy2_port" port \
@@ -411,10 +407,7 @@ install_singbox() {
             fi
             if _port_in_use "$argo_port" tcp; then
                 yellow "备份中的 VLESS-Argo 端口 ${argo_port} 已被占用，正在重新分配 TCP 端口"
-                # 不能直接回退到固定的 ${ARGO_PORT}：那只是个写死的默认值
-                # （常量 "8001"），没有理由保证它一定空闲——如果它也被占用，
-                # 会把一个同样冲突的端口写进 inbounds.json。改用和 Hy2 分支
-                # 一致的做法，动态挑一个当前确认空闲的 TCP 端口。
+                # 不回退固定的 ${ARGO_PORT}（不保证空闲），与 Hy2 分支一致动态挑选空闲 TCP 端口。
                 argo_port=$(pick_free_tcp_port) || { _install_singbox_rollback; return 1; }
             fi
             green "已从备份恢复 UUID 与端口配置"
@@ -431,9 +424,7 @@ install_singbox() {
     allow_port "${hy2_port}/udp"
 
     # ── 证书：优先从备份恢复，保持 pinSHA256 不变 ─
-    # 除了校验 cert.pem 本身格式合法，还要确认 private.key 与其配对
-    # （公钥指纹一致），避免不同批次的证书/私钥被误恢复，导致
-    # hy2/tuic/anytls 全部握手失败且难以排查
+    # 除校验 cert.pem 格式外，还须确认 private.key 与其配对（公钥指纹一致），避免错配导致全部握手失败。
     local cert_restored=false
     if $restore_backup \
        && [ -f "${backup_dir}/cert.pem" ] \
@@ -613,9 +604,7 @@ EOF
         if [ -f "${backup_dir}/protocols.list" ]; then
             [ -f "${backup_dir}/reality.key" ]     && cp "${backup_dir}/reality.key" "${work_dir}/reality.key" && chmod 600 "${work_dir}/reality.key"
             [ -f "${backup_dir}/reality.shortid" ] && cp "${backup_dir}/reality.shortid" "${work_dir}/reality.shortid" && chmod 600 "${work_dir}/reality.shortid"
-            # acme.sh 签发的证书文件与其账号/续期状态目录，inbound 里的
-            # certificate_path/key_path 直接指向 acme/<domain>/ 下的文件，
-            # 不恢复这两个目录会导致恢复后的 acme 协议指向空证书、服务启动失败。
+            # acme/ 与 .acme.sh/：inbound 的证书路径指向 acme/<domain>/，不恢复会导致启动失败。
             [ -d "${backup_dir}/acme" ]     && cp -r "${backup_dir}/acme" "${work_dir}/acme"
             [ -d "${backup_dir}/.acme.sh" ] && cp -r "${backup_dir}/.acme.sh" "${work_dir}/.acme.sh"
             [ -d "${backup_dir}/protocol_creds" ] && cp -r "${backup_dir}/protocol_creds" "${work_dir}/protocol_creds"
@@ -1338,10 +1327,7 @@ _write_cf_env_key() {
     local key="$1" val="$2"
     _ensure_protocols_list  # 顺带确保 work_dir 存在
     touch "${work_dir}/cf.env"
-    # 不用 sed 做行内替换：Cloudflare Token 可能包含 & 或 | 等字符，
-    # & 在 sed 替换文本里代表"匹配到的整行"，| 又是这里 sed 用的分隔符，
-    # 两者都会导致写入损坏或静默失败（已实测验证）。改用 grep 过滤旧行 + 追加新行，
-    # 不依赖任何转义规则，任意字符的 Token 都能正确处理。
+    # 不用 sed 行内替换：Token 含 & 或 | 时会损坏写入；改用 grep 过滤旧行 + 追加新行，任意字符都安全。
     local tmp
     tmp=$(mktemp)
     if [ -z "$tmp" ]; then
@@ -1365,26 +1351,13 @@ ensure_acme_config() {
     token=$(_read_cf_env_key CF_ACME_TOKEN)
     domain=$(_read_cf_env_key CF_ACME_DOMAIN)
     zone_id=$(_read_cf_env_key CF_ACME_ZONE_ID)
-    # 三个字段必须同时存在才算"已保存过完整配置"（历史遗留：旧版本脚本
-    # 只存了 token/domain 两个字段，没有 zone_id，若只判断前两者会误判为
-    # "已配置"，导致后续 acme.sh 因缺 zone_id 直接申请失败）。
-    #
-    # 注意：即使三项齐全，也不再在这里直接 return 0 静默复用 —— 之前的写法
-    # 会导致"只要以前配过一次 acme，以后每次添加协议都被自动认定用 acme，
-    # 完全没有机会选自签"，把"是否使用 acme"和"是否复用已保存凭证"这两件
-    # 独立的事绑在了一起。现在无论是否已保存过配置，都先让用户在 1/2 之间
-    # 选一次；选 acme 之后，如果检测到有已保存的完整凭证，才追加问一次
-    # "是否直接复用"，用户仍可选择重新手动输入。
+    # 三项（token/domain/zone_id）齐全才算"已保存完整配置"（旧版本只存两项）。
+    # 即便齐全也不静默 return："是否用 acme"与"是否复用凭证"是两件事，先让用户在 1/2 选，选 acme 后再问是否复用。
     local has_saved_cfg=false
     [ -n "$token" ] && [ -n "$domain" ] && [ -n "$zone_id" ] && has_saved_cfg=true
 
-    # 本函数会在 _resolve_protocol_cert 的命令替换（$(...)）中被同步调用，
-    # 该外层调用会把本函数（及其调用链上所有函数）打印到 stdout 的一切内容
-    # 全部当成返回值捕获，混进最终的证书域名字符串，导致生成的节点链接里
-    # sni 字段变成一整段提示文字（曾实际触发：sni 里出现"acme.sh 证书已就绪：
-    # ..."这样的文本）。因此这里所有仅供人看的提示一律显式 >&2，不占用 stdout；
-    # reading 系列不受影响——它们的提示文字通过内部 $(red "$1") 自行捕获，
-    # 与本函数外层的 stdout 无关。
+    # 本函数在 _resolve_protocol_cert 的 $(...) 中被调用，stdout 会被当作返回值捕获，
+    # 所以所有给人看的提示一律 >&2（reading 系列自行捕获，不受影响）。
     echo "" >&2
     purple "该协议需要 TLS 证书。可选择：\n" >&2
     skyblue "1. 使用 acme 自动申请真实证书（需域名 + Cloudflare API Token/Zone ID，DNS 记录须为“仅 DNS”不走代理）" >&2
@@ -1396,10 +1369,7 @@ ensure_acme_config() {
     fi
 
     if $has_saved_cfg; then
-        # 已保存过完整配置（token/domain/zone_id 三项齐全）时静默复用，不再多问一次——
-        # 用户已经在上面 1/2 里明确选了"要用 acme"，既然配置本来就在，没必要每次
-        # 再确认一遍是否复用同一份。如需切换到新域名/Token，走管理菜单的
-        # "e. 清除 acme 配置"手动清除后重新添加即可触发下面的手动输入分支。
+        # 已保存完整配置时静默复用；如需换域名/Token，用管理菜单"e. 清除 acme 配置"后重新添加。
         green "检测到已保存的 acme 配置（域名：${domain}），自动复用" >&2
         return 0
     fi
@@ -1438,26 +1408,15 @@ ensure_acme_config() {
 
 # =========================================================
 # acme.sh 证书申请：TUIC / AnyTLS 共用
-# 不使用 sing-box 内置 acme 客户端（其 DNS-01 传播检测在纯 IPv4 环境下
-# 会因写死的 IPv6 解析器而失败，参见 2026-08 DediRock 实测记录）。
-# 改用 acme.sh 独立申请证书后，以 certificate_path/key_path 形式接入 sing-box；
-# sing-box 官方文档确认证书文件在被修改时会自动重新加载，
-# 续期由 acme.sh 自带的 cron 任务处理，全程无需重启 sing-box。
+# 不用 sing-box 内置 ACME：当时 1.13 的 DNS-01 传播检测在纯 IPv4 环境下会失败。
+# 证书以 certificate_path/key_path 接入，文件变化时 sing-box 自动重载，续期无需重启。
 # =========================================================
-# 不写 "${HOME}/.acme.sh/acme.sh"：脚本已在开头强制 root 运行且顺带把
-# HOME 锚定为 /root（见顶部 EUID 检查附近），但这里仍不直接引用 $HOME、
-# 而是写死路径——双重保险：即便以后 HOME 锚定那行被移动或误删，本变量
-# 依然不受影响，不会静默拼出 "/.acme.sh/acme.sh" 这种错误路径。
-# 既然前提已确保是 root，直接写死更可靠。
+# 写死 /root 路径（脚本已强制 root），不依赖 $HOME，避免拼出错误路径。
 _acme_sh_bin="/root/.acme.sh/acme.sh"
 
 _ensure_acme_sh_installed() {
-    # 标记文件：记录"默认 cron 清理"这一步是否已经做过，避免每次调用本函数
-    # （备用协议里每添加一个用 acme 的协议都会调一次）都去扫一遍 crontab。
-    # 用文件而非只判断 $_acme_sh_bin 是否存在，是因为可执行文件存在只能说明
-    # "acme.sh 装过"，不能说明"默认 cron 清理这一步跑过"——机器上的 acme.sh
-    # 可能是本脚本更早版本（还没有这段清理逻辑时）装的，也可能是用户自己或
-    # 其他项目装的，这两种情况下可执行文件都已存在，但从未清理过默认 cron。
+    # 标记文件：记录"默认 cron 清理"是否做过。不能只看 acme.sh 可执行文件是否存在——
+    # 它可能是旧版本脚本或其他项目装的，从未清理过默认 cron。
     local _acme_cron_cleaned_flag="${work_dir}/.acme_default_cron_cleaned"
 
     if [ -x "$_acme_sh_bin" ]; then
@@ -1468,9 +1427,7 @@ _ensure_acme_sh_installed() {
         return 0
     fi
     yellow "首次使用 acme.sh，正在安装…" >&2
-    # 不传 email 参数：acme.sh 官方文档确认该参数默认即为空，不是必需项。
-    # 曾尝试用 hostname -f 拼邮箱，但多数云 VPS 的 hostname -f 只返回短主机名（如 "74"），
-    # 拼出的 "acme@74" 不是合法邮箱格式，可能导致 CA 账号注册被拒——不传更安全。
+    # 不传 email：官方默认即为空；用 hostname -f 拼的邮箱常不合法（如 acme@74），CA 可能拒绝注册。
     local _acme_installer _acme_install_log
     _acme_installer=$(mktemp)
     _acme_install_log=$(mktemp)
@@ -1479,17 +1436,9 @@ _ensure_acme_sh_installed() {
         rm -f "$_acme_installer" "$_acme_install_log"
         return 1
     fi
-    # 官方安装脚本会读取当前 $HOME 决定安装目录（装到 $HOME/.acme.sh），
-    # 而本脚本读取可执行文件用的是写死的 /root/.acme.sh/acme.sh —— 如果调用
-    # 环境的 $HOME 不是 /root（部分 su/sudo/容器场景可能出现），两边路径就会
-    # 对不上，导致"装是装了，但在预期路径找不到"。显式锚定 HOME=/root 消除这个隐患。
-    #
-    # 不再传 --nocron：acme.sh 官方 install.sh 在直接调用并传长参数（--xxx）时
-    # 有已知 bug，会把参数自身的 "--" 重复拼接一层，导致 "--nocron" 变成
-    # "----nocron"，被当成未知参数、安装直接报错退出（GitHub 官方仓库
-    # issue #3683 等多个反馈过同一现象，非本脚本调用方式导致）。规避方法是
-    # 完全不给 install.sh 传任何长参数，装完之后再手动删除它自动创建的系统级
-    # crontab 条目，效果与 --nocron 等价，且不会触发该参数解析 bug。
+    # HOME=/root：安装器按 $HOME 决定安装目录，须与脚本写死的 /root/.acme.sh 一致。
+    # 不传 --nocron：install.sh 对长参数有已知解析 bug（"--nocron" 变 "----nocron"，acme.sh issue #3683），
+    # 故不传任何长参数，装完后手动删除其自动创建的系统级 crontab，效果等价。
     if ! HOME=/root sh "$_acme_installer" >"$_acme_install_log" 2>&1; then
         red "acme.sh 安装失败，详情：" >&2
         tail -n 20 "$_acme_install_log" >&2
@@ -1511,25 +1460,9 @@ _ensure_acme_sh_installed() {
     return 0
 }
 
-# install.sh 默认会自动写入一条系统级 crontab（用于每日续期检查），但这条
-# 任务固定使用默认 --home（/root/.acme.sh），读不到本脚本实际存放证书数据的
-# 自定义 --home（${work_dir}/.acme.sh），执行了也没用，等同垃圾任务。
-# 之前是靠传 --nocron 从源头不生成它，现在改为装完后手动清理，效果等价，
-# 见上方大段注释里对 --nocron 参数解析 bug 的说明。
-#
-# 注意：这里必须用 _crontab_remove_matching（安全函数），不能直接写
-# `crontab -l | grep -v ... | crontab -`。原因见该函数上方注释——crontab -l
-# 一旦因瞬时异常返回空内容，grep -v 对空输入同样输出空，最终会把整个 root
-# crontab 静默清空。
-#
-# 匹配串不能只用 "acme.sh --cron"：acme.sh 官方 install.sh 给任何一次
-# 安装写入的系统级 crontab 都会包含这段固定文字，如果这台机器上还有
-# 其他项目独立装过 acme.sh（哪怕装在别的 --home 目录下），这个粗粒度
-# 匹配会连带把那些任务也删掉。acme.sh 写入 cron 时用的是它自己可执行
-# 文件的完整路径来调用 --cron（不同 --home 对应不同路径），而本脚本的
-# acme.sh 固定装在 $_acme_sh_bin（/root/.acme.sh/acme.sh），因此改为
-# 匹配这个具体路径，只删本次安装自己写入的那一条，不影响机器上其他
-# acme.sh 实例的续期任务。
+# install.sh 默认写入的系统级 crontab 使用默认 --home，读不到本脚本的自定义 --home（${work_dir}/.acme.sh），属无效任务，装完后清掉。
+# 必须用 _crontab_remove_matching（安全函数，原因见其注释），不能直接 crontab -l | grep -v | crontab -。
+# 匹配串用 acme.sh 的完整路径（$_acme_sh_bin --cron），不用粗粒度的 "acme.sh --cron"，以免误删机器上其他 acme.sh 实例的续期任务。
 _acme_sh_clean_default_cron() {
     command -v crontab >/dev/null 2>&1 || return 0
     _crontab_remove_matching "$_acme_sh_bin --cron"
@@ -1553,13 +1486,8 @@ _acme_sh_issue_cert() {
     local cert_dir="${work_dir}/acme/${domain}"
     mkdir -p "$cert_dir"
 
-    # 显式为这个自定义 --home 目录设置默认 CA 为 Let's Encrypt。
-    # 原因：--issue 时传的 --server letsencrypt 只在该 --home 下账号首次注册时生效；
-    # 一旦 account.conf 已存在（哪怕是之前某次异常中途生成的坏状态），acme.sh 会优先读取
-    # account.conf 里记录的 CA，命令行 --server 参数不会再覆盖它——2026-08 实测确认
-    # 即便传了 --server letsencrypt，新版 acme.sh 仍可能先走默认的 ZeroSSL 前置流程。
-    # --set-default-ca 不依赖账号是否已注册、可重复执行，幂等，因此每次签发前都跑一次，
-    # 从根源上避免 --home 目录下的 CA 状态被错误地固化成 ZeroSSL。
+    # 每次签发前显式 --set-default-ca letsencrypt（幂等）：account.conf 一旦存在，命令行 --server 不再覆盖其中记录的 CA，
+    # 新版 acme.sh 可能仍先走默认的 ZeroSSL。
     "$_acme_sh_bin" --set-default-ca --server letsencrypt \
         --home "${work_dir}/.acme.sh" >>"${work_dir}/acme.log" 2>&1
 
@@ -1599,28 +1527,16 @@ _acme_sh_issue_cert() {
     return 0
 }
 
-# 独立于 acme.sh 自带的 reloadcmd 机制，额外加两道保险：
-#
-# 1) 真正的续期检查：acme.sh 安装脚本默认会自动生成一条系统级 --cron 任务，
-#    但它固定使用默认的 --home（如 /root/.acme.sh），与本脚本证书数据实际存放的
-#    自定义 --home（${work_dir}/.acme.sh）是两个不同目录，无法读到我们的账号/证书数据，
-#    实际上不会对这里申请的证书做任何续期检查（2026-08 DediRock 实测确认此现象）。
-#    因此安装时已加 --nocron 从源头消除这条无用任务（见 _ensure_acme_sh_installed），
-#    但自定义 --home 这个根本问题依然存在，所以这里仍需额外注册一条指向正确
-#    --home 的 --cron 任务，确保续期检查真正生效——--nocron 只是去掉了原本
-#    形同虚设的那一条，不代表这条自建任务可以省略。
-#
-# 2) 证书同步：部分环境下 acme.sh 续期时不会按预期重新执行 install-cert（社区有相关反馈，
-#    行为不完全可靠），若证书续期了但未同步到 certificate_path 指向的文件，
-#    sing-box 会一直用旧证书直到过期。每天定时主动重新执行一次 install-cert，
-#    把最新证书强制同步到目标路径，即使 reloadcmd 没触发也能兜底。
+# 在 acme.sh 自带 reloadcmd 之外加两道保险：
+# 1) 续期检查：安装脚本默认生成的 --cron 指向默认 --home，读不到本脚本的自定义 --home，实际不会续期；
+#    装完后已清掉那条无效任务，所以仍需另注册一条指向正确 --home 的 --cron。
+# 2) 证书同步：部分环境下续期后不会重新执行 install-cert，导致 sing-box 一直用旧证书；
+#    每天主动 install-cert 一次，强制同步到 certificate_path。
 _ensure_acme_sync_cron() {
     local domain="$1"
 
-    # 1) 续期检查任务：整个 --home 目录级别只需注册一次，覆盖该目录下所有域名
-    #    两条 cron 命令都加了 [ -d work_dir ] || exit 0 守卫：keep 模式卸载会保留
-    #    这两条 cron（供重装后继续用），但 rm -rf work_dir 之后如果用户不重装，
-    #    没有这个守卫的话，cron 会永久每天报错（acme.sh 二进制、--home 目录都已不存在）。
+    # 1) 续期检查任务：--home 目录级别只注册一次，覆盖所有域名。
+    #    两条 cron 都带 [ -d work_dir ] || exit 0 守卫：keep 模式卸载会保留 cron，若用户不重装则避免永久每天报错。
     local renew_marker="# sing-box-extra-protocols acme renew-check"
     if ! crontab -l 2>/dev/null | grep -qF "$renew_marker"; then
         local renew_cmd="[ -d '${work_dir}' ] || exit 0; '${_acme_sh_bin}' --cron --home '${work_dir}/.acme.sh' >>'${work_dir}/acme.log' 2>&1"
@@ -1664,13 +1580,9 @@ _read_protocol_creds() {
     [ -s "${_creds_dir}/${tag}.json" ] && cat "${_creds_dir}/${tag}.json"
 }
 
-# 询问是否复用旧凭证；仅在存档存在时才会问，否则静默返回1（走新生成分支）
-# 返回 0 = 复用（调用方自行从 _read_protocol_creds 取值），1 = 重新生成
-#
-# 批量添加会话缓存：同一轮 select_extra_protocols 批量勾选多个协议时，
-# 检测到旧凭证存档（UUID/密码/端口）时静默复用，不再询问——用户已经明确
-# 表达过要保留节点身份（否则不会有存档存在）。如需重新生成全新凭证，
-# 走管理菜单的"c. 清除旧配置存档"手动清除后重新添加即可。
+# 询问是否复用旧凭证；仅存档存在时才问，否则静默返回 1（走新生成分支）
+# 返回 0 = 复用（调用方自行 _read_protocol_creds），1 = 重新生成
+# 批量添加时存档存在即静默复用（有存档说明用户要保留节点身份）；要重新生成，用管理菜单"c. 清除旧配置存档"。
 _ask_reuse_creds() {
     local tag="$1" proto_name="$2"
     local old_json
@@ -1695,22 +1607,13 @@ _creds_field_valid() {
 }
 
 # =========================================================
-# _resolve_protocol_cert：TUIC/AnyTLS 等协议共用的证书获取逻辑
-# 优先 acme.sh 申请真实证书；申请失败或未配置则回退复用现有自签 cert.pem / private.key
+# _resolve_protocol_cert：TUIC/AnyTLS 共用的证书获取逻辑
+# 优先 acme.sh 申请真实证书；失败或未配置则回退复用自签 cert.pem / private.key
 # 用法：acme_domain=$(_resolve_protocol_cert)
-#   返回 0 → acme 可用，标准输出为证书域名
-#   返回 1 → 回退使用自签证书（标准输出为空）
-#   返回 2 → 两者都不可用，调用方应报错并 return 1
-#
-# 批量添加会话缓存：select_extra_protocols 一次勾选多个协议时（如 "13"），
-# TUIC/AnyTLS 若都走 acme，此前会各自完整问一遍"acme/自签"+"是否复用已保存配置"，
-# 而实际这两个问题在同一轮批量操作里答案必然相同（同一份 cf.env）。
-# 缓存写入 _protocol_cert_cache_file（临时文件，不是变量）：调用方通过
-# acme_domain=$(_resolve_protocol_cert) 这种命令替换捕获返回值，命令替换会
-# fork 出子 shell 执行函数体，子 shell 内对普通变量的赋值不会传回父 shell，
-# 用变量做跨调用缓存必然失效——只有写文件才能让状态跨越这层子 shell 边界。
-# select_extra_protocols 在每次进入批量循环前删除该文件；单独从菜单添加
-# 单个协议时文件本就不存在，行为与之前完全一致。
+#   返回 0 → acme 可用，stdout 为证书域名；1 → 回退自签（stdout 为空）；2 → 都不可用，调用方应报错 return 1
+# 批量添加（如勾选 "13"）时两个协议的 acme/自签选择必然相同，结果缓存到 _protocol_cert_cache_file；
+# 必须用文件而非变量：本函数经 $(...) 调用，子 shell 里的变量赋值传不回父 shell。
+# select_extra_protocols 每次进入批量循环前删除该文件。
 # =========================================================
 _resolve_protocol_cert() {
     if [ -n "$_protocol_cert_cache_file" ] && [ -f "$_protocol_cert_cache_file" ]; then
@@ -1723,9 +1626,7 @@ _resolve_protocol_cert() {
     local acme_domain
     if ensure_acme_config; then
         acme_domain=$(_read_cf_env_key CF_ACME_DOMAIN)
-        # 先在装 inbound 之前就把证书申请完，申请失败直接中止，
-        # 不会出现"配置已写入但 sing-box 启动时才发现证书拿不到"导致服务崩溃重启的情况
-        # （2026-08 DediRock 曾因此触发 Let's Encrypt 限流，参见脚本内相关记录）。
+        # 先于 inbound 写入就申请证书，失败直接中止，避免 sing-box 启动时才发现拿不到证书而反复重启（并触发 CA 限流）。
         if _acme_sh_issue_cert "$acme_domain"; then
             echo "$acme_domain"
             [ -n "$_protocol_cert_cache_file" ] && printf '0\n%s\n' "$acme_domain" > "$_protocol_cert_cache_file"
@@ -2086,12 +1987,7 @@ select_extra_protocols() {
     # 协议数量固定为个位数，序号直接连写即可（如 "13"），仍兼容空格分隔（如 "1 3"）
     local compact="${choices// /}"
     local c idx j
-    # acme 证书选择（1/2 + 域名/Token/Zone ID）的批量会话缓存（见 _resolve_protocol_cert
-    # 顶部注释）：本轮批量添加中，TUIC/AnyTLS 若都走 acme，第一个协议问完 1/2 之后
-    # 缓存结果，同轮内后续协议直接复用，不再重复问。必须用临时文件而非变量——
-    # _resolve_protocol_cert 是通过 $(...) 命令替换调用的，子 shell 内变量赋值传不回父 shell。
-    # 旧凭证复用（UUID/密码/端口）已改为只要存档存在就静默复用，不再询问，
-    # 故不再需要类似缓存。
+    # acme 选择的批量会话缓存（见 _resolve_protocol_cert 顶部注释）：同轮内后续协议复用第一次的 1/2 选择。
     _protocol_cert_cache_file=$(mktemp)
     rm -f "$_protocol_cert_cache_file"  # 只借用一个不会重名的临时路径，文件本身按需生成
     # 记录本轮新增（非已装好）的协议 tag：add_protocol_* 只写 inbound/放行端口/标记列表，
@@ -2116,10 +2012,7 @@ select_extra_protocols() {
             reality) add_protocol_reality ;;
             anytls)  add_protocol_anytls ;;
         esac
-        # 只有"这轮之前未安装、这轮成功新装上了"的才需要在失败时回滚；
-        # 已经装过的（is_protocol_installed 提前判 true，函数内部会打印
-        # "已安装，跳过" 并直接 return）不能被记进回滚列表，否则重启失败时
-        # 会把用户本来就在用的协议误删掉。
+        # 只把"这轮新装成功"的协议记入回滚列表；已安装而被跳过的不能记，否则重启失败会误删用户在用的协议。
         if ! $_already_installed && is_protocol_installed "$tag"; then
             _added_this_batch+=("$tag")
         fi
@@ -2128,17 +2021,13 @@ select_extra_protocols() {
     unset _protocol_cert_cache_file
 
     if [ ${#_added_this_batch[@]} -eq 0 ]; then
-        # 本轮没有任何协议被成功新增（全部是已安装跳过，或全部因证书/端口
-        # 等原因添加失败），没有新配置需要生效，不必重启，避免无意义重启
-        # 打断正在运行的服务。
+        # 本轮没有新增任何协议（全部已安装跳过或失败），无需重启，避免无意义地打断运行中的服务。
         return 0
     fi
 
     check_singbox &>/dev/null
     if [ $? -eq 2 ]; then
-        # sing-box 主体尚未安装：备用协议的 inbound 已经写进 inbounds.json，
-        # 但主体安装流程本身还没跑完、还没有"重启后应该正常"这个前提，这里
-        # 重启没有意义，交由后续 do_install 统一处理。
+        # sing-box 主体尚未安装：此时重启没有意义，交由后续 do_install 统一处理。
         return 0
     fi
     if restart_singbox; then
@@ -2185,9 +2074,7 @@ manage_extra_protocols() {
         local has_creds=false
         [ -d "${work_dir}/protocol_creds" ] && [ -n "$(ls -A "${work_dir}/protocol_creds" 2>/dev/null)" ] && has_creds=true
         $has_creds && yellow "c. 清除旧配置存档（清除后重新添加将不再提示复用）"
-        # acme 配置（Cloudflare Token/域名/Zone ID）独立于协议身份存档，
-        # 二者分开清除：c 只清 UUID/密码/端口这类节点身份，不动 acme 凭证，
-        # 避免清一个的时候误把另一个也带走。
+        # acme 配置与协议身份存档分开清除：c 只清 UUID/密码/端口，不动 acme 凭证。
         local has_acme_cfg=false
         if [ -f "${work_dir}/cf.env" ]; then
             local _e_tok _e_dom _e_zid
@@ -2221,13 +2108,8 @@ manage_extra_protocols() {
                     || { red "备份配置文件失败，已取消删除"; continue; }
                 _del_plist_bak=$(mktemp) && cp "${work_dir}/protocols.list" "$_del_plist_bak" \
                     || { rm -f "$_del_proto_bak"; red "备份协议列表失败，已取消删除"; continue; }
-                # protocols_acme.list 同样需要纳入这次事务：remove_protocol() 内部会调用
-                # _remove_line_from_file 修改它（把被删协议从 acme 列表里摘掉），如果只
-                # 备份/回滚了 inbounds.json 和 protocols.list，restart 失败回滚后会出现
-                # "协议已经恢复，但 acme 列表里仍然少了这个协议"的不一致状态，以后这个
-                # 协议再涉及证书续期/同步判断时会跟实际配置对不上。
-                # 该文件不一定存在（没有协议用过 acme 时不会创建），空值表示"删除前不存在"，
-                # 回滚时据此决定是恢复内容还是直接删掉本次流程中新建出来的文件。
+                # protocols_acme.list 也要纳入事务：remove_protocol() 会修改它，不回滚会出现"协议已恢复但 acme 列表缺失"。
+                # 该文件可能不存在（空值=删除前不存在），回滚时据此决定恢复内容还是删除新建出来的文件。
                 local _del_acme_bak=""
                 if [ -f "${work_dir}/protocols_acme.list" ]; then
                     _del_acme_bak=$(mktemp) && cp "${work_dir}/protocols_acme.list" "$_del_acme_bak" \
@@ -2257,20 +2139,12 @@ manage_extra_protocols() {
                     if [ -n "$_del_acme_bak" ]; then
                         mv "$_del_acme_bak" "${work_dir}/protocols_acme.list"
                     else
-                        # 备份为空说明这次流程开始前 protocols_acme.list 本就不存在；
-                        # 若删除过程中被新建出来（例如 _remove_line_from_file 之类的
-                        # 实现在文件不存在时可能隐式创建空文件），回滚时应一并去掉，
-                        # 否则会凭空多出一个删除前并不存在的文件。
+                        # 备份为空 = 流程开始前文件不存在；若过程中被隐式新建，回滚时一并删除。
                         rm -f "${work_dir}/protocols_acme.list"
                     fi
-                    # remove_protocol() 删除一个用 acme 的协议时，不只是改 protocols_acme.list，
-                    # 还会顺手清理对应的 acme 续期/同步 cron（该域名不再被任何协议使用时删同步任务，
-                    # protocols_acme.list 清空时删续期检查任务）——这两步都是直接操作 crontab，
-                    # 不在上面几个文件回滚的覆盖范围内。所以配置文件回滚后，这里要按恢复后的
-                    # protocols_acme.list + inbounds.json 重新推导一遍"现在应该有哪些 acme cron"，
-                    # 对每个仍在用 acme 的域名重新调用 _ensure_acme_sync_cron——它本身是幂等的
-                    # （靠 marker 判断是否已存在），已存在则直接跳过，不会产生重复任务，也不会
-                    # 动到用户其他跟 sing-box 无关的 crontab 内容。
+                    # remove_protocol() 还会直接操作 crontab（删 acme 续期/同步 cron），不在文件回滚范围内；
+                    # 文件回滚后按恢复后的 protocols_acme.list + inbounds.json 重新推导，
+                    # 对仍用 acme 的域名重调 _ensure_acme_sync_cron（幂等，靠 marker 判重，不碰其他 crontab 内容）。
                     if [ -s "${work_dir}/protocols_acme.list" ]; then
                         local _rb_tag _rb_domain
                         while IFS= read -r _rb_tag; do
@@ -2356,10 +2230,8 @@ append_extra_protocol_links() {
                 domain_links+=$'\n'"tuic://${uuid}:${pass}@${sni}:${port}?sni=${sni}&alpn=h3&congestion_control=bbr&insecure=0&allowInsecure=0&allow_insecure=0#${node_prefix} tuic-domain"
             fi
         else
-            # 实测：pinSHA256 在 Egern / v2rayN 的 TUIC 解析器里均不生效（2026-08 验证）。
-            # 自签证书场景下必须显式 insecure=1，三个字段名同写以兼容不同客户端。
-            # 如需指纹校验，请导入后在客户端内手动填写证书指纹并关闭"跳过验证"，
-            # 指纹可通过菜单"5. 刷新节点信息"输出中查看，与 hy2/anytls 共用同一张证书。
+            # pinSHA256 在 Egern / v2rayN 的 TUIC 解析器里不生效，自签证书必须显式 insecure=1（三个字段名同写以兼容不同客户端）。
+            # 如需指纹校验，请在客户端内手动填写证书指纹并关闭"跳过验证"（指纹见菜单"5. 刷新节点信息"，与 hy2/anytls 共用同一证书）。
             ip_links+=$'\n'"tuic://${uuid}:${pass}@${server_ip}:${port}?sni=bing.com&alpn=h3&congestion_control=bbr&insecure=1&allowInsecure=1&allow_insecure=1#${node_prefix} tuic"
         fi
     fi
@@ -2391,17 +2263,13 @@ append_extra_protocol_links() {
             if ! _creds_field_valid "$sni"; then
                 yellow "AnyTLS 证书域名字段异常（inbounds.json 可能已损坏），跳过生成该节点链接"
             else
-                # acme 真实证书，标准 TLS 验证。显式写 insecure=0，避免依赖客户端缺省行为
-                # （实测 Egern 在 anytls:// 链接缺省 insecure 字段时，界面会显示"跳过验证=开"，
-                # 显式写 0 后应能纠正该显示状态，参考勇哥脚本同款写法）。
+                # acme 真实证书走标准校验；显式写 insecure=0（Egern 对缺省的 anytls 链接会显示"跳过验证=开"）。
                 ip_links+=$'\n'"anytls://${pass}@${server_ip}:${port}?sni=${sni}&insecure=0&allowInsecure=0#${node_prefix} anytls-ip"
                 domain_links+=$'\n'"anytls://${pass}@${sni}:${port}?sni=${sni}&insecure=0&allowInsecure=0#${node_prefix} anytls-domain"
             fi
         else
-            # 实测：pinSHA256/hpkp/pcs 等指纹字段在 Egern / v2rayN 的 AnyTLS 解析器里均不生效（2026-08 验证）。
-            # 自签证书场景下必须显式 insecure=1，两个字段名同写以兼容不同客户端。
-            # 如需指纹校验，请导入后在客户端内手动填写证书指纹并关闭"跳过验证"，
-            # 指纹可通过菜单"5. 刷新节点信息"输出中查看，与 hy2/tuic 共用同一张证书。
+            # 指纹字段在 Egern / v2rayN 的 AnyTLS 解析器里不生效，自签证书必须显式 insecure=1（两个字段名同写）。
+            # 如需指纹校验，请在客户端内手动填写并关闭"跳过验证"（指纹见菜单"5. 刷新节点信息"，与 hy2/tuic 共用同一证书）。
             ip_links+=$'\n'"anytls://${pass}@${server_ip}:${port}?sni=bing.com&insecure=1&allowInsecure=1#${node_prefix} anytls"
         fi
     fi
@@ -3050,17 +2918,15 @@ _do_uninstall_core() {
         [ -f "${work_dir}/reality.shortid" ] && cp "${work_dir}/reality.shortid" "${backup_dir}/reality.shortid"
         [ -d "${work_dir}/protocol_creds" ]  && cp -r "${work_dir}/protocol_creds" "${backup_dir}/protocol_creds"
         [ -f "${work_dir}/sshd_af_added.flag" ] && cp "${work_dir}/sshd_af_added.flag" "${backup_dir}/sshd_af_added.flag"
-        # autofix 日志记录了"哪个系统文件的哪一行被自动注释过"，必须随节点配置
-        # 一起备份，否则重装后这份日志随 work_dir 一起被删，将来彻底卸载时
-        # restore_autofixed_lines 找不到日志，被自动注释的系统配置行会永久
-        # 恢复不回来。
+        # autofix 日志记录了被自动注释的系统文件及行号，须随节点配置一起备份，
+        # 否则重装后日志丢失，彻底卸载时无法恢复那些被注释的系统配置行。
         [ -f "$BBR_AUTOFIX_LOG" ]  && cp "$BBR_AUTOFIX_LOG"  "${backup_dir}/bbr-autofix.log"
         [ -f "$IPV6_AUTOFIX_LOG" ] && cp "$IPV6_AUTOFIX_LOG" "${backup_dir}/ipv6-autofix.log"
         chmod -R go-rwx "$backup_dir" 2>/dev/null
 
         if [ -s "${backup_dir}/inbounds.json" ]; then
             # inbounds.json 才是"节点配置已备份"的判据；cert.pem 仅在用过自签证书时才有，
-            # 缺失属正常场景（全部协议用 acme 证书），只提示、不判失败（曾因此误删 backup_dir 导致 Argo 缺 token）。
+            # 缺失属正常场景（全部协议用 acme 证书），只提示、不判失败。
             if [ -s "${backup_dir}/cert.pem" ]; then
                 green "节点配置与证书已备份至 ${backup_dir}，重装时将自动检测并询问是否恢复"
             else
@@ -3087,9 +2953,7 @@ _do_uninstall_core() {
         bbr_remove_initcwnd
         bbr_restore_autofixed_lines
         restore_autofixed_lines "$IPV6_AUTOFIX_LOG"
-        # 只有本脚本在 setup_firewall_base() 中添加过 AddressFamily inet 才删除；
-        # 若用户原本就有这一行，卸载时不应动它。
-        # 判断依据：work_dir 内的标记文件 sshd_af_added.flag（安装时写入，见 setup_firewall_base）。
+        # 仅当本脚本在 setup_firewall_base() 中添加过（标记文件 sshd_af_added.flag）才删，用户原有的该行不动。
         if [ -f "${work_dir}/sshd_af_added.flag" ]; then
             if grep -q "^AddressFamily inet" /etc/ssh/sshd_config 2>/dev/null; then
                 sed -i '/^AddressFamily inet/d' /etc/ssh/sshd_config
@@ -3177,9 +3041,7 @@ update_script() {
     curl -fsSL "$SCRIPT_URL" -o "$tmp"
     if [ -s "$tmp" ] && grep -q 'install_singbox' "$tmp"; then
         mkdir -p "${work_dir}"
-        # 先备份当前版本，这样下面写入失败或用户想回退时还有真正的旧版本可用。
-        # 之前直接 mv $tmp 没有任何备份，"已回滚"的提示是误导——下载失败时旧文件
-        # 还在，下载成功后写入失败才是真正的问题点；有了备份后两种情况都能恢复。
+        # 先备份当前版本：写入失败或需要回退时才有真正的旧版本可用。
         local bak_path="${work_dir}/sb.sh.bak"
         [ -f "${work_dir}/sb.sh" ] && cp "${work_dir}/sb.sh" "$bak_path" 2>/dev/null
         if ! mv "$tmp" "${work_dir}/sb.sh"; then
@@ -3410,15 +3272,11 @@ bbr_mem_buffer_cap() {
     fi
 }
 
-# 只处理"BBR_CONF 里实际写了、且生效值跟 BBR_CONF 不一致"的那些参数键，
-# 不做模糊关键词匹配 —— 避免像 bbr_clean 那样误伤 conntrack、端口范围等无关配置。
-# 静默执行、自动备份后注释，不需要用户确认，供 bbr_write_conf 在写完配置后立即调用。
+# 只处理 BBR_CONF 里写了、且生效值与其不一致的参数键，不做模糊关键词匹配（避免像 bbr_clean 那样误伤 conntrack 等无关配置）。
+# 静默执行，自动备份后注释，供 bbr_write_conf 写完配置后立即调用。
 bbr_autofix_conflicts() {
     local conf="$1" key val actual line fixed_any=0
-    # 同一次调用里，同一个文件只在第一次要修改它时备份一次（备份的是这次自动清理
-    # 开始前的最初状态），本次调用中对同一文件的后续注释不再重复备份，避免同一
-    # 文件在一轮处理里产生多份"中间状态"备份。用一个以换行分隔的字符串记录本次
-    # 已经备份过的文件路径（bash 3 兼容写法，不依赖关联数组）。
+    # 同一文件在一次调用中只在首次修改前备份一次（保留最初状态），用换行分隔的字符串记录已备份文件（bash 3 兼容，不用关联数组）。
     local backed_up_files=$'\n'
     while IFS= read -r line; do
         [[ "$line" =~ ^[[:space:]]*# ]] && continue
@@ -3531,9 +3389,7 @@ net.ipv4.tcp_orphan_retries = 0
 net.ipv4.tcp_mtu_probing = 0
 EOF
     sysctl --system >/dev/null 2>&1
-    # 先做一次自动冲突消除：只要 BBR_CONF 里写的参数和实际生效值不一致，
-    # 说明别的文件在覆盖它（sysctl.d 内按文件名排序、sysctl.conf 最后加载），
-    # 自动定位到那些文件里的对应行、备份后注释掉，不需要用户再手动跑扫描/清理。
+    # 先自动消除冲突：BBR_CONF 与实际生效值不一致说明别的文件在覆盖它，定位并备份后注释掉对应行，无需用户再手动扫描/清理。
     bbr_autofix_conflicts "$BBR_CONF"
     local cc qdisc rmem
     cc=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)
@@ -3728,10 +3584,7 @@ bbr_clean() {
             yellow "跳过 ${target}（本脚本自己的配置，请用「关闭调优」处理）"
             continue
         fi
-        # 历史备份文件命名为 .bak.时间戳（如 xxx.conf.bak.20260716034523），
-        # 不会被 sysctl 加载，处理它毫无意义；旧版判断只匹配纯 ".bak" 结尾，
-        # 漏掉了这种真实生成的命名格式，导致脚本自己生成的备份被反复重新处理、
-        # 越积越多。这里改用能同时匹配两种格式的写法。
+        # 历史备份命名为 .bak.时间戳，不会被 sysctl 加载，无需处理；判断须同时匹配 .bak 与 .bak.<数字> 两种格式。
         if [[ "$target" == *.bak || "$target" =~ \.bak\.[0-9]+$ ]]; then
             yellow "跳过 ${target}（历史备份文件，不会被系统加载，无实际影响）"
             continue
@@ -3856,9 +3709,7 @@ net.ipv6.conf.lo.disable_ipv6 = 1
 EOF
     sysctl --system &>/dev/null
 
-    # 验证是否真的禁用；不一致说明有其他文件（云厂商镜像自带的 ipv6.conf 等）
-    # 在 99-disable-ipv6.conf 之后加载、把值又覆盖回去了，自动定位并注释掉那些行，
-    # 不能只打印警告了事 —— 之前就出现过 all/default/lo 全部显示 0 但用户毫无察觉的情况。
+    # 验证是否真的禁用：不一致说明其他文件（云厂商镜像的 ipv6.conf 等）在其后加载并覆盖了值，需自动定位并注释掉，不能只警告。
     if [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = "1" ]; then
         green "IPv6 已在内核层禁用"
     else
@@ -3941,10 +3792,8 @@ EOF
     # ── 7. ICMP 限速（防 ping flood，正常 ping 不受影响）──
     iptables -A INPUT -p icmp --icmp-type echo-request \
         -m limit --limit 1/s --limit-burst 5 -j ACCEPT 2>/dev/null || true
-    # destination-unreachable（含 fragmentation-needed）和 time-exceeded 必须放行，
-    # 否则 PMTUD 失效：发送端收不到"包太大需要分片"的通知，UDP 协议
-    # （Hysteria2/TUIC 均基于 UDP，无 TCP MSS 协商机制）在路径 MTU 较小的
-    # 链路（如经过 Argo/Cloudflare 隧道）上会出现大包黑洞、握手卡死
+    # destination-unreachable（含 fragmentation-needed）和 time-exceeded 必须放行，否则 PMTUD 失效，
+    # UDP 协议（Hysteria2/TUIC）在小 MTU 链路（如 Argo/Cloudflare 隧道）上会大包黑洞、握手卡死
     iptables -A INPUT -p icmp --icmp-type destination-unreachable -j ACCEPT 2>/dev/null || true
     iptables -A INPUT -p icmp --icmp-type time-exceeded -j ACCEPT 2>/dev/null || true
     iptables -A INPUT -p icmp -j DROP 2>/dev/null || true
@@ -3974,9 +3823,7 @@ EOF
     fi
 
     # ── 9b. 放行备用协议端口（TUIC / Reality / AnyTLS）──
-    # 本函数会清空重建整条 INPUT 链，之前 install_singbox() 恢复备份时
-    # 调用 allow_port 加的规则会被这里的 flush 冲掉，必须在重建后再放行一次，
-    # 否则会依赖第 10 步的人工确认兜底才能补上（如遇到这种情况请检查此处逻辑）。
+    # 本函数会清空重建整条 INPUT 链，install_singbox() 恢复备份时用 allow_port 加的规则会被冲掉，必须在重建后再放行一次。
     if [ -f "${work_dir}/protocols.list" ]; then
         local _fw_tag _fw_port _fw_proto
         while IFS= read -r _fw_tag; do
@@ -4150,10 +3997,8 @@ do_install() {
     ARGO_TOKEN_RESTORED=false
 
     install_packages jq openssl curl || { red "基础依赖安装失败，请检查网络或软件源"; return 1; }
-    # iproute2 单独处理：install_packages 假定"参数名==命令名"（对 jq/openssl/curl
-    # 成立），但 iproute2 这个包提供的命令是 ss，两者不一致，直接混进上面那行会导致
-    # command_exists 永远查不到、每次都误判为未安装。ss 被 _port_in_use、SSH 端口
-    # 探测等多处依赖，标准 Ubuntu/Debian 镜像通常已预装，这里只在缺失时才装。
+    # iproute2 单独处理：install_packages 假定"参数名==命令名"，而 iproute2 提供的命令是 ss，
+    # 混进上一行会让 command_exists 永远查不到；ss 被多处依赖，仅在缺失时才装。
     if ! command_exists ss; then
         yellow "未检测到 ss（iproute2），正在安装…"
         apt-get install -y iproute2 || { red "iproute2 安装失败，请检查网络或软件源"; return 1; }
