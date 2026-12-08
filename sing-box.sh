@@ -592,6 +592,11 @@ EOF
             chmod 600 "${work_dir}/cf.env"
         fi
         [ -f "${backup_dir}/argo_proto" ] && cp "${backup_dir}/argo_proto" "${argo_proto_file}"
+        # XHTTP-Argo（xray）：只恢复配置（端口/UUID/path），二进制与服务由 do_install 中的 restore_xhttp_argo 重建
+        if [ -s "${backup_dir}/xray-config.json" ]; then
+            mkdir -p "$xray_dir" && chmod 700 "$xray_dir"
+            cp "${backup_dir}/xray-config.json" "$xray_conf" && chmod 600 "$xray_conf"
+        fi
         # 恢复 autofix 日志，使其在将来"彻底卸载"时仍能定位到被自动
         # 注释过的系统配置行并恢复；否则这条恢复链路会在这次重装后失效。
         [ -f "${backup_dir}/bbr-autofix.log" ]  && cp "${backup_dir}/bbr-autofix.log"  "$BBR_AUTOFIX_LOG"
@@ -2511,6 +2516,51 @@ add_xhttp_argo() {
     print_argo_dashboard_hint
 }
 
+# 重装 sing-box 并恢复备份后调用：备份里只有 xray 配置（端口/UUID/path 保持不变，CF 面板规则无需修改），
+# 这里重新下载 xray 二进制并重建服务。失败则清理，避免残留配置让 get_info 输出不可用的 XHTTP 链接。
+restore_xhttp_argo() {
+    [ -s "$xray_conf" ] || return 0
+    [ -f "$xray_bin" ] && return 0
+
+    yellow "正在恢复 XHTTP-Argo（xray）…"
+    local uuid port xpath ver
+    uuid=$(_xray_uuid); port=$(_xray_port); xpath=$(_xray_path)
+    if ! [[ "$uuid" =~ ^[0-9a-fA-F-]{36}$ ]] || [ -z "$port" ] || [ -z "$xpath" ]; then
+        red "备份的 xray 配置不完整，已跳过恢复，可到菜单 14 重新安装"
+        rm -rf "$xray_dir"; return 1
+    fi
+    install_packages unzip || { red "unzip 安装失败，XHTTP-Argo 未恢复，可到菜单 14 重新安装"; rm -rf "$xray_dir"; return 1; }
+
+    # 原端口被占用时换一个，并提醒同步修改 Cloudflare 面板
+    if _port_in_use "$port" tcp; then
+        local new_port
+        new_port=$(pick_free_tcp_port) || { red "无法分配空闲 TCP 端口，XHTTP-Argo 未恢复"; rm -rf "$xray_dir"; return 1; }
+        yellow "原端口 ${port} 已被占用，改用 ${new_port}；请同步修改 Cloudflare 面板里 XHTTP 那条规则的端口"
+        port="$new_port"
+        _xray_write_config "$port" "$uuid" "$xpath" || { red "写入 xray 配置失败"; rm -rf "$xray_dir"; return 1; }
+    fi
+
+    ver=$(get_latest_xray_version)
+    [ -z "$ver" ] && { yellow "无法获取最新版本，使用脚本内置版本 ${XRAY_VERSION}"; ver="$XRAY_VERSION"; }
+    download_xray "$ver" "$xray_bin" || { red "xray 下载失败，XHTTP-Argo 未恢复，可到菜单 14 重新安装"; rm -rf "$xray_dir"; return 1; }
+
+    if ! "$xray_bin" run -test -c "$xray_conf" >/dev/null 2>&1; then
+        red "xray 配置校验未通过，XHTTP-Argo 未恢复，可到菜单 14 重新安装"
+        rm -rf "$xray_dir"; return 1
+    fi
+
+    _xray_write_service
+    systemctl daemon-reload
+    systemctl enable xray >/dev/null 2>&1 \
+        || yellow "⚠ xray 设置开机自启失败，请检查：systemctl status xray"
+    if ! start_xray; then
+        red "xray 启动失败，XHTTP-Argo 未恢复，可到菜单 14 重新安装"
+        _xray_cleanup
+        return 1
+    fi
+    green "XHTTP-Argo 已恢复（xray v${ver}，本地端口 ${port}）"
+}
+
 remove_xhttp_argo() {
     if [ ! -f "$xray_bin" ] && [ ! -s "$xray_conf" ]; then
         yellow "XHTTP-Argo 未安装"; return 0
@@ -2918,6 +2968,7 @@ _do_uninstall_core() {
         [ -f "${work_dir}/reality.shortid" ] && cp "${work_dir}/reality.shortid" "${backup_dir}/reality.shortid"
         [ -d "${work_dir}/protocol_creds" ]  && cp -r "${work_dir}/protocol_creds" "${backup_dir}/protocol_creds"
         [ -f "${work_dir}/sshd_af_added.flag" ] && cp "${work_dir}/sshd_af_added.flag" "${backup_dir}/sshd_af_added.flag"
+        [ -s "$xray_conf" ] && cp "$xray_conf" "${backup_dir}/xray-config.json"
         # autofix 日志记录了被自动注释的系统文件及行号，须随节点配置一起备份，
         # 否则重装后日志丢失，彻底卸载时无法恢复那些被注释的系统配置行。
         [ -f "$BBR_AUTOFIX_LOG" ]  && cp "$BBR_AUTOFIX_LOG"  "${backup_dir}/bbr-autofix.log"
@@ -4070,6 +4121,10 @@ do_install() {
         yellow "大陆域名拦截配置失败，已跳过（不影响核心功能）"
     fi
     setup_firewall_base
+    # 备份里带有 XHTTP-Argo 配置时，重新安装 xray（端口/UUID/path 不变）
+    if [ -s "$xray_conf" ] && [ ! -f "$xray_bin" ]; then
+        restore_xhttp_argo || true
+    fi
     if $sb_setup_ok; then
         green "\nsing-box 安装完成！"
     else
