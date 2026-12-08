@@ -2438,7 +2438,7 @@ print_argo_dashboard_hint() {
         skyblue "  Path: ^${xr_path}   →  http://127.0.0.1:${xr_port}   （XHTTP；末尾不要加 \$，会话 ID 会追加在 path 后面）"
     fi
     skyblue "  Path: ^${ws_path}   →  http://127.0.0.1:${ws_port}   （WS）"
-    yellow "  最后保留 Cloudflare 默认的 http_status:404 兜底\n"
+    echo ""
     yellow "注意事项："
     yellow "  1. 为什么不能写 localhost：cloudflared 可能先解析到 ::1（IPv6），而 xray/sing-box 只监听 IPv4，会表现为 502"
     yellow "  2. 如果 WS 那条规则没有 Path，它会吃掉所有请求，必须给它补上 Path，或把它排在 XHTTP 规则之后"
