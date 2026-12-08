@@ -37,14 +37,8 @@ export CFPORT=${CFPORT:-'443'}
 
 # ── 前置检查 ──────────────────────────────────────
 [[ $EUID -ne 0 ]] && red "请在 root 用户下运行脚本" && exit 1
-# 已确认是 root，顺带把 HOME 锚定为 /root：部分调用方式（sudo -E 保留调用者
-# 环境、部分 systemd/cron 执行上下文）下 $HOME 不保证等于 /root 甚至未设置。
-# 这不仅关系到本脚本自己读取路径用的 _acme_sh_bin（已写死 /root/... 不受
-# 影响），更关键的是 get.acme.sh 装的第三方安装脚本自己会读取运行时 $HOME
-# 来决定安装位置（默认装到 $HOME/.acme.sh）——如果不在这里统一锚定，安装器
-# 和 _acme_sh_bin 会指向两个不同目录，导致"装是装了，但脚本读取路径下找不到
-# 可执行文件"这类不一致报错。放在这里而非仅在 acme.sh 安装函数内设置，是为了
-# 让 HOME 在整个脚本执行期间都保持确定，不遗漏其他可能隐式依赖 $HOME 的地方。
+# 锚定 HOME=/root：sudo -E / systemd / cron 下 $HOME 可能不是 /root，
+# 依赖 $HOME 的第三方安装器会装到别处，导致路径不一致。
 export HOME=/root
 command -v systemctl >/dev/null 2>&1 || { red "本脚本仅支持 systemd 系统（Ubuntu/Debian）"; exit 1; }
 
@@ -62,14 +56,10 @@ detect_arch() {
     esac
 }
 
-# ── crontab 安全删行 ──────────────────────────────
+# ── crontab 安全删行 ──
 # 用法：_crontab_remove_matching <匹配模式>
-# 直接用 `crontab -l | grep -v ... | crontab -` 有风险：crontab -l 一旦因瞬时异常
-# （锁竞争、读取失败等）返回空内容而不是报错，grep -v 对空输入同样输出为空，
-# 最终会把用户整个 crontab（包括本脚本之外的其他任务）静默清空，且没有任何提示。
-# 这里显式检查 crontab -l 的退出码：只有确认真正读取成功（哪怕内容本来就是空）
-# 才允许写回；退出码非 0（无 crontab 或读取异常）一律跳过，不做任何写入——
-# 跳过最坏情况是这次没删成，写回最坏情况是清空所有任务，两者不对等，优先选跳过。
+# 必须检查 crontab -l 退出码：瞬时失败时它会输出空内容，直接 grep -v | crontab - 会把用户全部任务清空。
+# 读取失败一律跳过（没删成 远好于 清空所有任务）。
 _crontab_remove_matching() {
     local pattern="$1"
     local existing ret
@@ -79,21 +69,11 @@ _crontab_remove_matching() {
     grep -vF "$pattern" <<< "$existing" | crontab - 2>/dev/null
 }
 
-# ── crontab 安全追加 ──────────────────────────────
+# ── crontab 安全追加 ──
 # 用法：_crontab_append_line <新的一整行 cron 内容>
-# 同样的风险在追加路径也存在：`(crontab -l; echo "...") | crontab -` 若
-# crontab -l 因瞬时异常（锁竞争等）失败但仍返回空标准输出而非非零退出码，
-# 子 shell 里就只剩新追加的这一行，等于把用户原有的其他 crontab 任务全部
-# 静默覆盖删除。
-#
-# 注意：crontab -l 在该用户"从未有过 crontab"时也会返回非 0（不同实现
-# 提示语不同，如 "no crontab for root" / "not found" / "cannot open"），
-# 这是完全正常的初始状态，不能等同于读取异常——否则会导致没有 crontab
-# 的机器上，本函数永远追加不进任何任务（这类机器恰恰最常见于全新部署
-# 的场景）。这里通过匹配 stderr 里几种常见的"无 crontab"提示词，将其
-# 与真正的读取异常区分开：命中则视为空列表继续追加；未命中的意外错误
-# 才按原则放弃写入（跳过最坏情况是没加成，写回最坏情况是清空所有任务，
-# 两者不对等，优先选跳过）。
+# 与删行同理：crontab -l 瞬时失败时直接追加会覆盖用户原有任务，故检查退出码。
+# 例外：从未有过 crontab 时 crontab -l 也返回非 0（"no crontab"/"not found"/"cannot open"），
+# 这是正常初始状态，按空列表继续追加；其他意外错误才放弃写入。
 _crontab_append_line() {
     local new_line="$1" existing ret errmsg tmp_out
     tmp_out=$(mktemp 2>/dev/null) || return 1
@@ -125,19 +105,11 @@ check_service() {
 check_singbox() { check_service "sing-box" "${work_dir}/sing-box"; }
 check_argo()    { check_service "argo"     "${work_dir}/argo"; }
 
-# ── 安装失败回滚 ───────────────────────────────────
-# install_singbox 中途失败时调用：删除已落盘的 sing-box/argo 二进制，
-# 让 check_singbox/check_argo 重新返回"未安装"，避免用户卡在"半安装"
-# 状态无法通过菜单重装；同时清理该次安装已放行的 hy2 防火墙规则，
-# 避免留下孤儿规则。
+# ── 安装失败回滚 ──
+# install_singbox 中途失败时调用：删除已落盘的 sing-box/argo 二进制并清理已放行的 hy2 规则，避免卡在"半安装"状态。
 # 用法：_install_singbox_rollback [hy2_port] [清理新生成的证书=true/false] [清理conf下的json=true/false]
-# 第二个参数默认 false：证书可能是从 backup_dir 恢复的，不能无差别删除，
-# 只有调用方明确知道这次是"全新生成证书后才失败"时才传 true。
-# 第三个参数默认 false：conf_dir 下的 json 只有在本次安装流程已经开始
-# 写入之后失败才该清理——下载二进制/选端口/生成证书这几个更早的失败点，
-# conf_dir 里如果有内容，只可能是上一次半损坏安装遗留的旧配置，跟本次
-# 安装无关，不该被这次失败连带清空；只有调用方明确知道这次是"json 写入
-# 阶段失败"时才传 true。
+# 证书/json 参数默认 false：证书可能来自 backup_dir 恢复、conf_dir 可能是旧安装遗留，
+# 只有调用方确认"本次新生成证书后失败"/"json 写入阶段失败"才传 true。
 _install_singbox_rollback() {
     local hy2_port="${1:-}" clean_cert="${2:-false}" clean_conf="${3:-false}"
     rm -f "${work_dir}/sing-box"
@@ -204,11 +176,7 @@ _persist_iptables_rules() {
 # ── 防火墙放行 ────────────────────────────────────
 allow_port() {
     local has_ufw=0 has_iptables=0 has_ip6tables=0
-    # 只有 ufw 处于 active 状态才当作"这台机器由 ufw 管理"；
-    # 仅仅 command_exists ufw（装了但未启用/已被 setup_firewall_base
-    # 统一交给 iptables 管理）不应该触发对 ufw 全局策略的修改——
-    # 否则每次调用本函数都会静默把 ufw 默认出站策略改成 allow，
-    # 属于跟当前防火墙管理方式不符的隐蔽副作用。
+    # 仅 ufw active 才视为"由 ufw 管理"；只装未启用时不应改动 ufw 全局策略（避免隐蔽副作用）。
     command_exists ufw && ufw status 2>/dev/null | grep -q "Status: active" && has_ufw=1
     command_exists iptables  && has_iptables=1
     command_exists ip6tables && has_ip6tables=1
@@ -748,12 +716,8 @@ EOF
     TUNNEL_FULLY_RESTORED=false
 
     if [ -f "${work_dir}/tunnel.yml" ]; then
-        # 只有已配置固定隧道时才需要 argo 常驻，才 enable 开机自启；
-        # 未配置隧道时保留上面写的 /bin/true 占位 unit（不 enable、不 start），
-        # 避免 check_argo 把"尚未配置"误判成"服务故障"。
-        # enable 必须放在 rebuild 成功之后：rebuild 失败（Token/凭据缺失）时
-        # /etc/systemd/system/argo.service 仍是上面写的占位 unit，若此时 enable，
-        # 重启机器会拉起一个 ExecStart=/bin/true 的假服务。
+        # 仅已配置固定隧道才 enable 开机自启；未配置时保留 /bin/true 占位 unit（不 enable/start），
+        # 且 enable 必须在 rebuild 成功之后，否则重启后会拉起一个假服务。
         if _rebuild_argo_service_from_tunnel_yml; then
             if ! systemctl enable argo; then
                 yellow "\n⚠ argo 设置开机自启失败，重启 VPS 后可能不会自动拉起隧道，请检查：systemctl status argo\n"
@@ -2130,12 +2094,8 @@ select_extra_protocols() {
     # 故不再需要类似缓存。
     _protocol_cert_cache_file=$(mktemp)
     rm -f "$_protocol_cert_cache_file"  # 只借用一个不会重名的临时路径，文件本身按需生成
-    # 记录本轮批量新增（而非之前就已装好、这轮只是跳过）的协议 tag：
-    # add_protocol_tuic/reality/anytls 各自只负责写 inbound、放行端口、
-    # 标记 protocols.list（可能还有 protocols_acme.list + acme cron），
-    # 并不在函数内部各自重启 sing-box——真正让配置生效的重启统一放在本函数
-    # 最后一次性做。这意味着如果重启失败，需要能把"这一轮新增的"协议整体
-    # 撤回，而不能动本来就已经装好、这轮没碰过的协议。
+    # 记录本轮新增（非已装好）的协议 tag：add_protocol_* 只写 inbound/放行端口/标记列表，
+    # 不各自重启 sing-box，统一在本函数末尾重启；重启失败时据此只撤回本轮新增的协议。
     local _added_this_batch=()
     for (( j=0; j<${#compact}; j++ )); do
         c="${compact:$j:1}"
@@ -2591,14 +2551,20 @@ print_argo_dashboard_hint() {
     ws_path="/${ws_path#/}"
 
     yellow "\nCloudflare 面板 → Zero Trust → Networks → Tunnels → 该隧道 → Public Hostname"
-    yellow "同一个域名 ${domain} 下按 Path 分流，从上到下依次匹配：\n"
+    yellow "同一个域名 ${domain} 下按 Path 分流，从上到下依次匹配（Service 类型选 HTTP，地址务必写 127.0.0.1，不要写 localhost）：\n"
     if [ -s "$xray_conf" ]; then
         xr_port=$(_xray_port); xr_path=$(_xray_path)
-        skyblue "  Path: ^${xr_path}   →  HTTP  localhost:${xr_port}   （XHTTP；末尾不要加 \$，会话 ID 会追加在 path 后面）"
+        skyblue "  Path: ^${xr_path}   →  HTTP  127.0.0.1:${xr_port}   （XHTTP；末尾不要加 \$，会话 ID 会追加在 path 后面）"
     fi
-    skyblue "  Path: ^${ws_path}   →  HTTP  localhost:${ws_port}   （WS）"
+    skyblue "  Path: ^${ws_path}   →  HTTP  127.0.0.1:${ws_port}   （WS）"
     yellow "  最后保留 Cloudflare 默认的 http_status:404 兜底\n"
-    yellow "注意：如果 WS 那条规则没有 Path，它会吃掉所有请求，必须给它补上 Path，或把它排在 XHTTP 规则之后\n"
+    yellow "注意事项："
+    yellow "  1. 为什么不能写 localhost：cloudflared 可能先解析到 ::1（IPv6），而 xray/sing-box 只监听 IPv4，会表现为 502"
+    yellow "  2. 如果 WS 那条规则没有 Path，它会吃掉所有请求，必须给它补上 Path，或把它排在 XHTTP 规则之后"
+    yellow "  3. 面板列表里显示的 \"${domain}/^/xxx\" 只是主机名与 Path 的拼接显示，Path 本身仍是 ^/xxx，属正常"
+    yellow "  4. 若 XHTTP 仍不通：到 Cloudflare 该域名 → Network，确认 gRPC 与 WebSockets 均已开启"
+    yellow "  5. 客户端须为 xray 内核（v2rayN / v2rayNG / Shadowrocket 等新版）；sing-box 内核不支持 XHTTP"
+    yellow "  6. 兼容性排查：先用 alpn=h2 的链接测试，再测 h3；仍异常可把链接里的 mode=auto 改成 mode=packet-up\n"
 }
 
 # 追加 XHTTP-Argo 的 H3 / H2 两条客户端链接（同一入站，仅 alpn 不同）
@@ -3065,11 +3031,8 @@ _do_uninstall_core() {
         yellow "正在备份节点配置以便重装时恢复…"
         mkdir -p "$backup_dir"
         chmod 700 "$backup_dir"
-        # rm -f "${backup_dir}"/* 对目录会直接报错跳过（"Is a directory"），
-        # 且 * 通配符默认不匹配隐藏文件，acme/、.acme.sh/、protocol_creds/ 这几个目录
-        # 都会被漏掉、残留旧内容，导致重复"卸载保留配置"时新旧数据混杂
-        # （已实测验证：单纯换成 rm -rf 依然会漏掉 .acme.sh 这种隐藏目录）。
-        # 用 find 逐项清空，能正确处理隐藏文件和子目录。
+        # rm -f "${backup_dir}"/* 对子目录报错且漏掉隐藏文件（acme/.acme.sh/protocol_creds），
+        # 用 find 逐项清空才能处理隐藏文件和子目录。
         find "$backup_dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null
 
         [ -f "${conf_dir}/inbounds.json" ]  && cp "${conf_dir}/inbounds.json"  "${backup_dir}/inbounds.json"
@@ -3096,14 +3059,8 @@ _do_uninstall_core() {
         chmod -R go-rwx "$backup_dir" 2>/dev/null
 
         if [ -s "${backup_dir}/inbounds.json" ]; then
-            # 之前这里要求 inbounds.json 和 cert.pem 同时存在才算备份成功，缺 cert.pem
-            # 就整个 backup_dir 一起 rm -rf 删掉。但 cert.pem 只在"用过自签证书"时才会
-            # 生成 —— 协议全部改用 acme 真实证书后，系统里根本不存在这个文件，属于
-            # 正常场景却被当成"备份失败"，导致已经拷贝好的 argo_token、tunnel.yml、
-            # cf.env 等全部被一起清空（实际复现过：三个备用协议都用 acme 证书后卸载，
-            # backup_dir 因缺 cert.pem 被判定失败、整个目录被删，重装后 Argo 隧道因缺
-            # token 无法启动）。inbounds.json 才是节点配置是否备份下来的关键标志，
-            # cert.pem 缺失只是提示一下、不影响备份整体成败。
+            # inbounds.json 才是"节点配置已备份"的判据；cert.pem 仅在用过自签证书时才有，
+            # 缺失属正常场景（全部协议用 acme 证书），只提示、不判失败（曾因此误删 backup_dir 导致 Argo 缺 token）。
             if [ -s "${backup_dir}/cert.pem" ]; then
                 green "节点配置与证书已备份至 ${backup_dir}，重装时将自动检测并询问是否恢复"
             else
@@ -3121,18 +3078,12 @@ _do_uninstall_core() {
         # 保留配置场景下这些任务在重装恢复后仍需继续运行，不能清
         _crontab_remove_matching "# sing-box-extra-protocols acme"
 
-        # 彻底卸载时同时恢复安装脚本对系统层做过的改动，语义是"恢复原状"：
-        # - 禁用 IPv6 的 sysctl 配置
-        # - BBR 调优 sysctl 配置
-        # - initcwnd/initrwnd 调优（独立的 systemd service + 脚本，不在 sysctl.d 里，
-        #   之前漏了这一步，导致"彻底卸载"后 initcwnd 32 依然每次开机生效）
-        # - sshd 限制为仅监听 IPv4（AddressFamily inet，仅在本脚本添加时才删）
+        # 彻底卸载时恢复系统层改动：禁用 IPv6 的 sysctl、BBR sysctl、
+        # initcwnd/initrwnd（独立 systemd service + 脚本，不在 sysctl.d）、
+        # sshd 的 AddressFamily inet（仅在本脚本添加时才删）。
         rm -f /etc/sysctl.d/99-disable-ipv6.conf /etc/sysctl.d/99-wot-proxy-tuning.conf
-        # 只删本脚本明确创建的 .bak.* 文件，不用通配符扫全目录，避免误删其他
-        # 软件或用户手工生成的同名备份。
-        # - sysctl.d 下的 .bak.* 由 bbr_clean/IPv6 autofix 生成，
-        #   restore_autofixed_lines 内部会清理 IPV6_AUTOFIX_LOG 记录的行，
-        #   bbr_restore_autofixed_lines 也同样；剩余 sysctl.d .bak.* 保留不动。
+        # 只删本脚本明确创建的 .bak.* 文件，不用通配符扫全目录，避免误删其他软件/用户的备份；
+        # sysctl.d 下的 .bak.* 由 bbr_clean/IPv6 autofix 生成，残留的保留不动。
         bbr_remove_initcwnd
         bbr_restore_autofixed_lines
         restore_autofixed_lines "$IPV6_AUTOFIX_LOG"
@@ -3359,16 +3310,9 @@ BBR_INITCWND_SCRIPT="/usr/local/sbin/wot-initcwnd.sh"
 BBR_AUTOFIX_LOG="/etc/sing-box/bbr-autofix.log"
 IPV6_AUTOFIX_LOG="/etc/sing-box/ipv6-autofix.log"
 
-# initcwnd/initrwnd 是路由属性，不是 sysctl 参数，写不进 BBR_CONF 那份 sysctl.d 文件里，
-# 必须用 ip route 单独设置。作用：新连接建立时首波无需等 ACK 就能发送的包数，
-# 内核默认约 10（≈14.6KB）。调到 32（≈46.7KB）能让"打开网页/切换应用"这类短连接
-# 的首屏数据更可能一次发完，少等一个 RTT —— 到高延迟节点（150-200ms+）时这个提速
-# 是能感知到的；对追求跑满带宽的大文件/长连接场景则没有实际收益。
-# 只在带宽较低（≤100Mbps）的链路上需要谨慎：首波突发有概率打穿限速器/令牌桶，
-# 反而引发首秒重传。100Mbps 以上机器一般不必担心。
-#
-# 路由重启会重置，所以要单独做持久化：写一个开机跑的 systemd 服务，
-# 每次开机现查网关和网卡（不能写死 IP，网关地址可能变），失败也不报错中断开机流程。
+# initcwnd/initrwnd 是路由属性（非 sysctl），需用 ip route 单独设置：调到 32（内核默认约 10）可让短连接首屏少等一个 RTT，
+# 对高延迟节点有感；带宽 ≤100Mbps 的链路需谨慎（首波突发可能打穿限速器）。
+# 路由重启即失效，故用开机 systemd 服务持久化，每次开机现查网关/网卡（不写死 IP，失败不中断开机）。
 bbr_apply_initcwnd() {
     local gw iface
     gw=$(ip route show default 2>/dev/null | awk '{print $3; exit}')
@@ -3574,13 +3518,8 @@ net.ipv4.tcp_timestamps = 1
 net.ipv4.udp_rmem_min = 8192
 net.ipv4.udp_wmem_min = 8192
 EOF
-    # 统一显式写回标准 Linux 默认值：如果这台机器之前跑过老版本脚本
-    # 或曾应用过激进参数组，这些参数已经被改过，仅仅"配置文件里不写"不会让内核
-    # 恢复默认——sysctl --system 只应用文件里存在的键，未写的键维持
-    # 现状。这里显式写回标准 Linux 默认值使其真正复位。
-    # tcp_max_tw_buckets 的内核默认值随内存大小变化、无统一常量，这里
-    # 不做重置；如此前应用过激进参数组，请重启使其恢复内核自动计算的
-    # 默认值。
+    # 显式写回标准 Linux 默认值：sysctl --system 只应用文件里存在的键，仅"不写"不会让此前改过的参数复位。
+    # tcp_max_tw_buckets 默认值随内存变化、无统一常量，不重置；如曾应用激进参数组，请重启恢复。
     cat >> "$BBR_CONF" << EOF
 
 # ── 显式重置为内核默认值（避免此前激进参数组/旧版本脚本的残留）──
@@ -4061,11 +4000,8 @@ EOF
     local unknown_ports=()
     local addr port proto proc already dup_key is_dup existing
     while IFS= read -r line; do
-        # 不依赖固定列号（不同 ss/iproute2 版本、不同长度的 Recv-Q/Send-Q
-        # 都可能导致按空格数取列错位），改为用正则精确抓 "本地地址:端口"，
-        # 即紧跟在 State/Recv-Q/Send-Q 之后、Peer Address:Port 之前的那一段。
-        # 地址段可能带 %接口名（如 127.0.0.53%lo:53）或是 [ipv6]:port，
-        # 用 [^[:space:]]+ 兜住这些变体，只靠冒号+纯数字端口来锚定末尾。
+        # 不依赖固定列号（不同 ss/iproute2 版本列宽不同），用正则抓"本地地址:端口"；
+        # [^[:space:]]+ 兜住 %接口名 与 [ipv6]:port 变体，仅以冒号+纯数字端口锚定末尾。
         addr=$(echo "$line" | grep -oE '[^[:space:]]+:[0-9]+[[:space:]]+[^[:space:]]+:[0-9*]+' \
             | awk '{print $1}')
         port=$(echo "$addr"  | grep -oE '[0-9]+$')
@@ -4123,11 +4059,8 @@ EOF
             echo ""
             skyblue "  端口：${p_port}/${p_proto}  进程：${p_proc}"
             printf "  是否放行？[Y/n] "
-            # 没有可用的 /dev/tty（如 docker exec 无终端）或 read 失败（EOF）时，
-            # 强制按"拒绝"处理，不能落进下面 [Y/n] 的默认分支——那样等于把
-            # "默认拒绝未知端口"的设计意图变成了"没有终端就自动全部放行"。
-            # 真正拿到用户输入时（哪怕直接回车留空），仍按提示语标注的
-            # [Y/n]（回车默认放行）来走，不改变正常交互体验。
+            # 无可用 /dev/tty（如 docker exec）或 read 失败（EOF）时强制按"拒绝"处理，
+            # 否则会落进 [Y/n] 默认放行分支，违背"默认拒绝未知端口"；有真实输入时仍按 [Y/n] 走。
             if [ -r /dev/tty ] && read -r reply </dev/tty; then
                 tty_ok=true
             fi
@@ -4300,11 +4233,8 @@ do_install() {
     fi
 
     if is_fixed_tunnel_configured && [ "${TUNNEL_FULLY_RESTORED}" = true ]; then
-        # sing-box 在装机流程中被重启过（大陆拦截配置、防火墙等步骤），
-        # 但 argo 隧道服务此前一直在跑、没有跟着重启，它与本地 sing-box 之间
-        # 的连接会停留在旧进程上，导致隧道能连通 Cloudflare 边缘节点、
-        # 但转发到本地 vless-ws 时失败（journalctl -u argo 可见 "context canceled"）。
-        # 此处显式重启 argo，让它与新启动的 sing-box 进程重新建立本地连接。
+        # 装机流程中 sing-box 被重启过，而 argo 一直在跑、连接停留在旧进程上，
+        # 表现为隧道通但转发 vless-ws 失败（journalctl -u argo 见 context canceled），故显式重启 argo。
         if restart_argo; then
             green "Argo 固定隧道已完整恢复（已同步重启 argo 服务）"
             get_info
