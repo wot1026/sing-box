@@ -26,7 +26,7 @@ argo_proto_file="${work_dir}/argo_proto"   # cloudflared 回源协议：http2 / 
 SCRIPT_URL="https://raw.githubusercontent.com/wot1026/sing-box/main/sing-box.sh"
 ARGO_PORT="8001"
 
-SB_VERSION="1.13.19"
+SB_VERSION="1.14.8"
 XRAY_VERSION="26.11.9"   # 查询最新版本失败时的兜底版本
 xray_dir="${work_dir}/xray"
 xray_bin="${xray_dir}/xray"
@@ -246,9 +246,17 @@ get_hy2_fingerprint() {
 }
 
 # ── 官方源下载 ────────────────────────────────────
+# 优先用 releases/latest 的重定向取版本号（不走 API，避免共享 VPS IP 触发未认证限流），失败再回退 API
 get_latest_sb_version() {
-    curl -fsSL "https://api.github.com/repos/SagerNet/sing-box/releases/latest" \
-        | jq -r '.tag_name // empty' | tr -d 'v'
+    local v
+    v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+        "https://github.com/SagerNet/sing-box/releases/latest" 2>/dev/null \
+        | sed -n 's|.*/tag/v\([0-9][0-9.]*\)$|\1|p')
+    if [ -z "$v" ]; then
+        v=$(curl -fsSL "https://api.github.com/repos/SagerNet/sing-box/releases/latest" 2>/dev/null \
+            | jq -r '.tag_name // empty' | tr -d 'v')
+    fi
+    echo "$v"
 }
 
 download_singbox() {
@@ -2699,11 +2707,11 @@ upgrade_singbox() {
     local latest_ver
     latest_ver=$(get_latest_sb_version)
     if [ -z "$latest_ver" ]; then
-        yellow "无法获取最新版本，将使用脚本内置版本 ${SB_VERSION}"
-        latest_ver="$SB_VERSION"
-    else
-        green "最新版本: ${latest_ver}"
+        # 升级场景不能回退到内置版本：内置版本可能比当前已装版本更旧，会变成降级
+        red "无法获取最新版本（网络或 GitHub 限流），已取消升级\n"
+        return 0
     fi
+    green "最新版本: ${latest_ver}"
 
     if [ "$current_ver" = "$latest_ver" ]; then
         green "已是最新版 ${latest_ver}，无需升级\n"
