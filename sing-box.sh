@@ -372,7 +372,6 @@ install_singbox() {
     download_singbox "$arch" "$sb_ver" "${work_dir}/sing-box" || { _install_singbox_rollback; return 1; }
     download_cloudflared "$arch" "${work_dir}/argo"           || { _install_singbox_rollback; return 1; }
 
-    apt-get install -y qrencode 2>/dev/null || yellow "qrencode 安装失败，二维码功能不可用"
 
     local hy2_port uuid vless_path argo_port="${ARGO_PORT}" hy2_password
     local restore_backup=false
@@ -923,8 +922,6 @@ check_nodes() {
     while IFS= read -r line; do
         [ -z "$line" ] && continue
         echo -e "\e[1;35m${line}\033[0m\n"
-        # 分隔说明行（如"───── IP 直连 …"）不是链接，不生成二维码
-        [[ "$line" == *"://"* ]] && command_exists qrencode && qrencode -t ANSIUTF8 "$line"
         echo ""
     done < "${client_dir}"
 }
