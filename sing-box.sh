@@ -3082,12 +3082,28 @@ uninstall_singbox() {
 }
 
 # ── 快捷指令 ──────────────────────────────────────
+# 下载最新脚本到临时文件并做基本校验，成功则输出临时文件路径
+_fetch_script() {
+    local tmp
+    tmp=$(mktemp) || return 1
+    if curl -fsSL "$SCRIPT_URL" -o "$tmp" \
+       && [ -s "$tmp" ] \
+       && head -1 "$tmp" | grep -q '^#!.*bash' \
+       && grep -q 'install_singbox' "$tmp" \
+       && bash -n "$tmp" 2>/dev/null; then
+        echo "$tmp"
+    else
+        rm -f "$tmp"
+        return 1
+    fi
+}
+
+# sb 始终运行本地完整脚本；需要更新时用菜单 9
 create_shortcut() {
-    cat > "${work_dir}/sb.sh" << EOF
-#!/usr/bin/env bash
-bash <(curl -fsSL ${SCRIPT_URL}) "\$@"
-EOF
-    chmod +x "${work_dir}/sb.sh"
+    local tmp
+    tmp=$(_fetch_script) || { red "\n快捷指令创建失败：脚本下载或校验失败\n"; return 1; }
+    mkdir -p "${work_dir}"
+    install -m 755 "$tmp" "${work_dir}/sb.sh" && rm -f "$tmp"
     ln -sf "${work_dir}/sb.sh" /usr/bin/sb
     [ -s /usr/bin/sb ] && green "\n快捷指令 sb 创建成功\n" || red "\n快捷指令创建失败\n"
 }
@@ -3095,29 +3111,20 @@ EOF
 # ── 更新脚本 ──────────────────────────────────────
 update_script() {
     yellow "正在从 GitHub 拉取最新脚本…\n"
-    local tmp
-    tmp=$(mktemp)
-    curl -fsSL "$SCRIPT_URL" -o "$tmp"
-    if [ -s "$tmp" ] && grep -q 'install_singbox' "$tmp"; then
-        mkdir -p "${work_dir}"
-        # 先备份当前版本：写入失败或需要回退时才有真正的旧版本可用。
-        local bak_path="${work_dir}/sb.sh.bak"
-        [ -f "${work_dir}/sb.sh" ] && cp "${work_dir}/sb.sh" "$bak_path" 2>/dev/null
-        if ! mv "$tmp" "${work_dir}/sb.sh"; then
-            rm -f "$tmp"
-            [ -f "$bak_path" ] && mv "$bak_path" "${work_dir}/sb.sh"
-            red "更新失败：无法写入 ${work_dir}/sb.sh，已回滚到旧版本\n"
-            return 1
-        fi
-        chmod +x "${work_dir}/sb.sh"
-        ln -sf "${work_dir}/sb.sh" /usr/bin/sb
-        rm -f "$bak_path"
-        green "脚本已更新，请重新运行 sb\n"
-        exit 0
-    else
+    local tmp bak="${work_dir}/sb.sh.bak"
+    tmp=$(_fetch_script) || { red "更新失败：下载内容异常，本地脚本未变动\n"; return 1; }
+    mkdir -p "${work_dir}"
+    [ -f "${work_dir}/sb.sh" ] && cp "${work_dir}/sb.sh" "$bak"
+    if ! install -m 755 "$tmp" "${work_dir}/sb.sh"; then
         rm -f "$tmp"
-        red "更新失败：下载内容异常，本地脚本未变动\n"
+        [ -f "$bak" ] && mv "$bak" "${work_dir}/sb.sh"
+        red "更新失败：无法写入 ${work_dir}/sb.sh，已回滚到旧版本\n"
+        return 1
     fi
+    rm -f "$tmp" "$bak"
+    ln -sf "${work_dir}/sb.sh" /usr/bin/sb
+    green "脚本已更新，请重新运行 sb\n"
+    exit 0
 }
 
 # ── 主菜单 ────────────────────────────────────────
