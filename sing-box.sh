@@ -2432,12 +2432,12 @@ print_argo_dashboard_hint() {
     ws_path="/${ws_path#/}"
 
     yellow "\nCloudflare 面板 → Zero Trust → Networks → Tunnels → 该隧道 → Public Hostname"
-    yellow "同一个域名 ${domain} 下按 Path 分流，从上到下依次匹配（Service 类型选 HTTP，地址务必写 127.0.0.1，不要写 localhost）：\n"
+    yellow "同一个域名 ${domain} 下按 Path 分流，从上到下依次匹配（Service 直接粘贴下面的 http://127.0.0.1:端口，不要写 localhost）：\n"
     if [ -s "$xray_conf" ]; then
         xr_port=$(_xray_port); xr_path=$(_xray_path)
-        skyblue "  Path: ^${xr_path}   →  HTTP  127.0.0.1:${xr_port}   （XHTTP；末尾不要加 \$，会话 ID 会追加在 path 后面）"
+        skyblue "  Path: ^${xr_path}   →  http://127.0.0.1:${xr_port}   （XHTTP；末尾不要加 \$，会话 ID 会追加在 path 后面）"
     fi
-    skyblue "  Path: ^${ws_path}   →  HTTP  127.0.0.1:${ws_port}   （WS）"
+    skyblue "  Path: ^${ws_path}   →  http://127.0.0.1:${ws_port}   （WS）"
     yellow "  最后保留 Cloudflare 默认的 http_status:404 兜底\n"
     yellow "注意事项："
     yellow "  1. 为什么不能写 localhost：cloudflared 可能先解析到 ::1（IPv6），而 xray/sing-box 只监听 IPv4，会表现为 502"
