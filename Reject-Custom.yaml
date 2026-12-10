@@ -17,6 +17,7 @@ domain_set:
   # Zefr 广告数据/视频广告验证 —— anti-AD / SukkaW 均未覆盖
   - daq.zefrdata.com
   - vast.zefrdata.com
+  - adlaunch.moji.com
 
   # Adguard 上报接口（精确匹配）
   - api.adguard.org
@@ -31,3 +32,5 @@ domain_suffix_set:
   # App Cleaner / Nektony 联网（更新检查、遥测）
   - nektony.com
   - app-cleaner.com
+  - 1rtb.com
+  - tanx.com
