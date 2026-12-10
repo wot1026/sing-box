@@ -19,3 +19,5 @@ host-suffix, cdnjs.cloudflare.com, proxy
 host-suffix, kelee.one, proxy
 host-suffix, safebrowsing.apple, proxy
 host-suffix, egernlicense.com, proxy
+host-suffix, pikpak.me, proxy
+host-suffix, pikpakdrive.com, proxy
