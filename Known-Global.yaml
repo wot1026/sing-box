@@ -1,31 +1,10 @@
-# 用途：已确认走代理没问题的正常服务域名，统一指向"全球策略"
-# 目的：把这些域名从兜底策略里挪出来，排查兜底日志时减少干扰
-# 使用方式（Egern rules 里加一批，放在 default 兜底规则之前）：
+# 用途：必须强制走"全球策略"的域名（否则会被 direct_site / apple_site 吞成直连）
+# 使用方式（Egern rules 里加一批，放在直连规则集之前）：
 # 需要给每个 domain 各写一条 rule，policy 均为 全球策略
 
 domain_suffix_set:
-  - paypalobjects.com
-  - intercom.io
-  - intercom.com
-  - revenuecat.com
-  - split.io
-  - braze.eu
-  - termius.com
-  - manus.im
-  - digicert.com
-  - ntp.org
-  # Snap Kit SDK（第三方App集成Snapchat登录/分享/Bitmoji的官方接口）—— 确认功能性域名，非广告
-  - snapkit.com
-  # Stripchat 内容分发CDN（图片/视频流/WebSocket聊天）—— 确认为正常服务域名
-  - stripchat.com
-  - doppiocdn.net
-  - doppiocdn.com
-  # 通用前端资源CDN，非站点专属
-  - cdnjs.cloudflare.com
-  - kelee.one
-  # 错误监控/APM/风控，多租户 SaaS
-  - safebrowsing.apple
-  - egernlicense.com
-  # PikPak 网盘
+  # PikPak 网盘，会被 direct_site 吞成直连
   - pikpak.me
   - pikpakdrive.com
+  # 会被 apple_site 判成直连
+  - safebrowsing.apple
