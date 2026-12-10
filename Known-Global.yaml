@@ -26,3 +26,6 @@ domain_suffix_set:
   # 错误监控/APM/风控，多租户 SaaS
   - safebrowsing.apple
   - egernlicense.com
+  # PikPak 网盘
+  - pikpak.me
+  - pikpakdrive.com
