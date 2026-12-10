@@ -1,12 +1,8 @@
-# 规则名称: Direct-Custom
-# 说明: 个人自定义直连域名
 domain_suffix_set:
   - wise.com
   - transferwise.com
-  - apple-relay.cloudflare.com
   - ampaeservices.com
   - yahoo.com
-  - jddebug.com
   # 红果短剧（字节系 CDN / 接口）
   - snssdk.com
   # 国内影视站
