@@ -6,6 +6,7 @@ host, ep2.facebook.com, reject
 host, daq.zefrdata.com, reject
 host, vast.zefrdata.com, reject
 host, adlaunch.moji.com, reject
+host, sdkquic.e.qq.com, reject
 host, api.adguard.org, reject
 host, tiktok.tps.dv.tech, reject
 host-suffix, dv.tech, reject
@@ -13,3 +14,5 @@ host-suffix, nektony.com, reject
 host-suffix, app-cleaner.com, reject
 host-suffix, 1rtb.com, reject
 host-suffix, tanx.com, reject
+host-suffix, app-ads-services.com, reject
+ip-cidr, 119.29.29.88/32, reject, no-resolve

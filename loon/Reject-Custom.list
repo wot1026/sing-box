@@ -6,6 +6,7 @@ DOMAIN,ep2.facebook.com
 DOMAIN,daq.zefrdata.com
 DOMAIN,vast.zefrdata.com
 DOMAIN,adlaunch.moji.com
+DOMAIN,sdkquic.e.qq.com
 DOMAIN,api.adguard.org
 DOMAIN,tiktok.tps.dv.tech
 DOMAIN-SUFFIX,dv.tech
@@ -13,3 +14,5 @@ DOMAIN-SUFFIX,nektony.com
 DOMAIN-SUFFIX,app-cleaner.com
 DOMAIN-SUFFIX,1rtb.com
 DOMAIN-SUFFIX,tanx.com
+DOMAIN-SUFFIX,app-ads-services.com
+IP-CIDR,119.29.29.88/32,no-resolve
