@@ -1,0 +1,12 @@
+host-suffix, hcaptcha.com, AI优选
+host, challenges.cloudflare.com, AI优选
+host, api.statsig.com, AI优选
+host-suffix, statsigapi.net, AI优选
+host-suffix, webpubsub.azure.com, AI优选
+host, anthropic.auth0.com, AI优选
+host, browser-intake-us5-datadoghq.com, AI优选
+host-suffix, githubcopilot.com, AI优选
+host, sydney.bing.com, AI优选
+host, edgeservices.bing.com, AI优选
+host, copilot.cloud.microsoft, AI优选
+host-suffix, m365copilot.com, AI优选
