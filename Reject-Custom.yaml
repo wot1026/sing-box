@@ -2,35 +2,47 @@
 # 用途：补充 anti-AD、SukkaW 等规则集未覆盖到的隐私追踪/广告域名
 # 使用方式（Egern rules 里加一条）：
 # - rule_set:
-#     match: https://raw.githubusercontent.com/wot1026-cmd/sing-box/main/Reject-Custom.yaml
-#     policy: REJECT-NO-DROP
+#     match: https://raw.githubusercontent.com/wot1026/sing-box/refs/heads/main/Reject-Custom.yaml
+#     policy: REJECT
 #     disabled: false
 
 no_resolve: true
 domain_set:
   # Facebook/Meta 追踪像素 —— anti-AD / SukkaW 均未覆盖
-  - connect.facebook.net
+- connect.facebook.net
 
   # Facebook 另一服务域名 —— 与 connect.facebook.net 同类，非主站
-  - ep2.facebook.com
+- ep2.facebook.com
 
   # Zefr 广告数据/视频广告验证 —— anti-AD / SukkaW 均未覆盖
-  - daq.zefrdata.com
-  - vast.zefrdata.com
-  - adlaunch.moji.com
+- daq.zefrdata.com
+- vast.zefrdata.com
+
+  # 墨迹天气开屏广告
+- adlaunch.moji.com
+
+  # 腾讯广点通 QUIC 广告
+- sdkquic.e.qq.com
 
   # Adguard 上报接口（精确匹配）
-  - api.adguard.org
+- api.adguard.org
 
   # DoubleVerify 广告验证/遥测（TikTok 等App使用）
-  - tiktok.tps.dv.tech
+- tiktok.tps.dv.tech
 
 domain_suffix_set:
   # DoubleVerify 主域名，覆盖其所有子域名
-  - dv.tech
+- dv.tech
 
   # App Cleaner / Nektony 联网（更新检查、遥测）
-  - nektony.com
-  - app-cleaner.com
-  - 1rtb.com
-  - tanx.com
+- nektony.com
+- app-cleaner.com
+- 1rtb.com
+- tanx.com
+
+  # Google 移动端广告服务
+- app-ads-services.com
+
+ip_cidr_set:
+  # 腾讯 DNSPod HTTPDNS（模块遗漏的 .88）
+- 119.29.29.88/32
