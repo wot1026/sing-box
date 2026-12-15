@@ -2,7 +2,7 @@
 # =========================
 # 自用 sing-box 安装脚本
 # 协议: vless-argo(固定隧道, 仅 Token) + hysteria2 (+ 可选 xray XHTTP-Argo)
-# hysteria2 可选: 混淆(salamander / gecko) + 端口跳跃，见主菜单 15
+# hysteria2 可选: 混淆(salamander / gecko) + 端口跳跃，见菜单 6 → 5
 # 平台: Ubuntu / Debian (systemd)
 # 最后更新时间: 2026.12.15
 # =========================
@@ -907,7 +907,7 @@ EOF
                 "${conf_dir}/inbounds.json" | write_json_atomic "${conf_dir}/inbounds.json"; then
                 green "已恢复 Hysteria2 混淆配置"
             else
-                yellow "Hysteria2 混淆配置恢复失败，可安装后到菜单 15 重新开启"
+                yellow "Hysteria2 混淆配置恢复失败，可安装后到菜单 6 → 5 重新开启"
             fi
         fi
         # Hysteria2 端口跳跃：只恢复跳跃段，REDIRECT 规则在 do_install 末尾（防火墙配置之后）重建
@@ -1339,6 +1339,7 @@ change_config() {
     green  "2. 修改 Hysteria2 端口"
     green  "3. 修改 VLESS-Argo 端口"
     green  "4. 修改 CF 优选域名/IP"
+    green  "5. Hysteria2 混淆 / 端口跳跃"
     purple "0. 返回主菜单"
     skyblue "------------"
     reading "请输入选择: " choice
@@ -1530,6 +1531,7 @@ change_config() {
             green "\nCF 优选已更新为：${cfip}:${cfport}\n"
             ;;
 
+        5) manage_hy2_ext; return 1 ;;
         0) return 1 ;;
         *) red "无效选项！"; return 0 ;;
     esac
@@ -4055,7 +4057,6 @@ menu() {
     echo   "==============="
     green  "13. 备用协议管理 (TUIC/Reality/AnyTLS)"
     green  "14. XHTTP-Argo 管理 (xray)"
-    green  "15. Hysteria2 混淆 / 端口跳跃"
     echo   "==============="
     red    "0. 退出脚本"
     echo   "==========="
@@ -4532,7 +4533,7 @@ case "$1" in
     "")
         while true; do
             menu
-            reading "请输入选择(0-15): " choice
+            reading "请输入选择(0-14): " choice
             echo ""
             need_pause=true
             case "$choice" in
@@ -4577,9 +4578,8 @@ case "$1" in
                 14)
                     manage_xhttp_argo; need_pause=false
                     ;;
-                15) manage_hy2_ext;     need_pause=false ;;
                 0) exit 0 ;;
-                *) red "无效选项，请输入 0-15" ;;
+                *) red "无效选项，请输入 0-14" ;;
             esac
             [ "$need_pause" = true ] && { read -n1 -s -r -p $'\033[1;91m按任意键返回…\033[0m' || exit 0; }
             echo ""
