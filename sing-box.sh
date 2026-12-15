@@ -26,7 +26,7 @@ backup_dir="/etc/sing-box-backup"
 argo_proto_file="${work_dir}/argo_proto"   # cloudflared 回源协议：http2 / quic / auto
 hy2_hop_file="${work_dir}/hy2_hop.env"     # hy2 端口跳跃配置：HOP_RANGE=起-止
 HY2_HOP_CHAIN="SBOX_HY2_HOP"               # 端口跳跃使用的 nat 自定义链
-HY2_HOP_DEFAULT_RANGE="20000-30000"        # 默认跳跃段：低于 Linux 默认临时端口范围（32768+）；与其他 UDP 端口的冲突由 _port_in_use 兜底
+HY2_HOP_SPAN=1000                          # 自动选段时的端口数量（1000 个足够，段越大越容易与其他 UDP 服务冲突）
 SCRIPT_URL="https://raw.githubusercontent.com/wot1026/sing-box/main/sing-box.sh"
 ARGO_PORT="8001"
 
@@ -405,6 +405,24 @@ _hy2_hop_conflicts() {
     done
 }
 
+# 自动挑一段宽度为 ${HY2_HOP_SPAN}（可传参覆盖）的空闲端口，避开本机在用的 UDP 端口和 sing-box 配置里的 UDP 端口。
+# 段落在 10000-31999 内（低于 Linux 默认临时端口范围 32768+）。成功输出 起-止；200 次内找不到则返回 1。
+_hy2_hop_pick_range() {
+    local span="${1:-$HY2_HOP_SPAN}" tries=0 s e hy2_port
+    hy2_port=$(_hy2_inbound_field '.listen_port')
+    while (( tries++ < 200 )); do
+        s=$(shuf -i 10000-$((32000 - span)) -n 1)
+        e=$((s + span - 1))
+        # hy2 自身端口落在段内虽然无害，但为了干净也避开
+        if [[ "$hy2_port" =~ ^[0-9]+$ ]] && (( hy2_port >= s && hy2_port <= e )); then continue; fi
+        if [ -z "$(_hy2_hop_conflicts "$s" "$e")" ]; then
+            echo "${s}-${e}"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # 按 ${hy2_hop_file} 重建 REDIRECT 规则（幂等；未配置跳跃段则什么都不做）。读取的是当前 hy2 端口，
 # 所以修改 hy2 端口后重新调用一次即可。仅处理 IPv4：hy2 入站监听 0.0.0.0。
 hy2_hop_apply() {
@@ -510,10 +528,20 @@ _hy2_hop_enable() {
 
     local cur input range s e conflicts old_content=""
     cur=$(_hy2_hop_range_get)
-    reading "\n请输入跳跃端口段（起始-结束，回车默认 ${cur:-$HY2_HOP_DEFAULT_RANGE}）: " input
-    range="${input:-${cur:-$HY2_HOP_DEFAULT_RANGE}}"
-    range="${range//[[:space:]]/}"
-    range="${range//:/-}"
+    if [ -n "$cur" ]; then
+        reading "\n请输入跳跃端口段（起始-结束；回车保持 ${cur}；输入 a 自动重选）: " input
+    else
+        reading "\n请输入跳跃端口段（起始-结束；回车自动选择一段 ${HY2_HOP_SPAN} 个的空闲端口）: " input
+    fi
+    input="${input//[[:space:]]/}"
+    if [ -z "$input" ] && [ -n "$cur" ]; then
+        range="$cur"
+    elif [ -z "$input" ] || [[ "$input" == [aA] ]]; then
+        range=$(_hy2_hop_pick_range) || { red "找不到不含已用 UDP 端口的空闲段，请手动指定"; return 1; }
+        green "已自动选择空闲端口段：${range}"
+    else
+        range="${input//:/-}"
+    fi
     if ! [[ "$range" =~ ^[0-9]{1,5}-[0-9]{1,5}$ ]]; then
         red "格式无效，应为 起始-结束，例如 20000-30000"; return 1
     fi
