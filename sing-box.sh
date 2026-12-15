@@ -2,8 +2,9 @@
 # =========================
 # 自用 sing-box 安装脚本
 # 协议: vless-argo(固定隧道, 仅 Token) + hysteria2 (+ 可选 xray XHTTP-Argo)
+# hysteria2 可选: 混淆(salamander / gecko) + 端口跳跃，见主菜单 15
 # 平台: Ubuntu / Debian (systemd)
-# 最后更新时间: 2026.12.08
+# 最后更新时间: 2026.12.15
 # =========================
 
 export LANG=en_US.UTF-8
@@ -23,6 +24,9 @@ conf_dir="${work_dir}/conf"
 client_dir="${work_dir}/url.txt"
 backup_dir="/etc/sing-box-backup"
 argo_proto_file="${work_dir}/argo_proto"   # cloudflared 回源协议：http2 / quic / auto
+hy2_hop_file="${work_dir}/hy2_hop.env"     # hy2 端口跳跃配置：HOP_RANGE=起-止
+HY2_HOP_CHAIN="SBOX_HY2_HOP"               # 端口跳跃使用的 nat 自定义链
+HY2_HOP_DEFAULT_RANGE="20000-30000"        # 默认跳跃段：低于 Linux 默认临时端口范围（32768+）；与其他 UDP 端口的冲突由 _port_in_use 兜底
 SCRIPT_URL="https://raw.githubusercontent.com/wot1026/sing-box/main/sing-box.sh"
 ARGO_PORT="8001"
 
@@ -332,6 +336,13 @@ write_json_atomic() {
 _port_in_use() {
     local port="$1" proto="$2" flag
     [ "$proto" = udp ] && flag=-ulnH || flag=-tlnH
+    # 端口跳跃的 REDIRECT 会劫持跳跃段内的入站 UDP，其他 UDP 服务不能用这段端口
+    if [ "$proto" = udp ]; then
+        local _hop; _hop=$(_hy2_hop_range_get)
+        if [ -n "$_hop" ] && [[ "$port" =~ ^[0-9]+$ ]] && (( port >= ${_hop%-*} && port <= ${_hop#*-} )); then
+            return 0
+        fi
+    fi
     ss "$flag" 2>/dev/null | awk '{print $4}' | grep -q ":${port}$"
 }
 
@@ -348,6 +359,295 @@ pick_free_port() {
 }
 pick_free_udp_port() { pick_free_port udp; }
 pick_free_tcp_port() { pick_free_port tcp; }
+
+# ── Hysteria2 混淆 / 端口跳跃 ─────────────────────
+# 混淆：sing-box ≥1.14.0 的 hysteria2 入站支持 salamander / gecko（gecko 为 Hysteria 官方的实验性实现，
+#       在 salamander 之上再把 QUIC 握手包拆成随机大小的碎片）。配置写在 inbounds.json 的 hysteria2.obfs。
+# 端口跳跃：服务端用 nat PREROUTING 把一段 UDP 端口 REDIRECT 到 hy2 的监听端口，客户端自己负责换端口。
+#       规则放在独立的自定义链 SBOX_HY2_HOP 中，开启/关闭/改端口时整条链重建，不碰用户的其他规则。
+#       跳跃段保存在 ${hy2_hop_file}（HOP_RANGE=起-止）；节点链接用 mport= 参数携带该段，
+#       不认识 mport 的客户端会忽略它，仍然走 hy2 主端口，不影响连接。
+
+# 读取 hysteria2 入站的某个字段。用法：_hy2_inbound_field '.obfs.type'（不存在则输出为空）
+_hy2_inbound_field() {
+    jq -r ".inbounds[] | select(.type==\"hysteria2\") | ${1} // empty" \
+        "${conf_dir}/inbounds.json" 2>/dev/null
+}
+
+# 输出已配置的跳跃端口段（形如 20000-30000）；未配置或格式异常则输出为空
+_hy2_hop_range_get() {
+    [ -f "$hy2_hop_file" ] || return 0
+    local r
+    r=$(grep -E '^HOP_RANGE=' "$hy2_hop_file" 2>/dev/null | head -1 | cut -d= -f2-)
+    [[ "$r" =~ ^[0-9]{1,5}-[0-9]{1,5}$ ]] && echo "$r"
+    return 0
+}
+
+# 已装 sing-box 版本 ≥ 给定版本时返回 0。用法：_sb_ver_ge 1.14.0
+_sb_ver_ge() {
+    local cur
+    cur=$("${work_dir}/sing-box" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+    [ -n "$cur" ] || return 1
+    [ "$(printf '%s\n%s\n' "$1" "$cur" | sort -V | head -1)" = "$1" ]
+}
+
+# 输出落在 [起,止] 内的、已被其他 UDP 服务占用的端口（hy2 自身端口除外）
+_hy2_hop_conflicts() {
+    local s="$1" e="$2" hy2_port p
+    hy2_port=$(_hy2_inbound_field '.listen_port')
+    {
+        ss -ulnH 2>/dev/null | awk '{print $4}' | grep -oE '[0-9]+$'
+        jq -r '.inbounds[] | select(.type=="tuic" or .type=="hysteria2") | .listen_port' \
+            "${conf_dir}/inbounds.json" 2>/dev/null
+    } | sort -un | while read -r p; do
+        [ "$p" = "$hy2_port" ] && continue
+        [[ "$p" =~ ^[0-9]+$ ]] && (( p >= s && p <= e )) && echo "$p"
+    done
+}
+
+# 按 ${hy2_hop_file} 重建 REDIRECT 规则（幂等；未配置跳跃段则什么都不做）。读取的是当前 hy2 端口，
+# 所以修改 hy2 端口后重新调用一次即可。仅处理 IPv4：hy2 入站监听 0.0.0.0。
+hy2_hop_apply() {
+    local range hy2_port dport
+    range=$(_hy2_hop_range_get)
+    [ -z "$range" ] && return 0
+    hy2_port=$(_hy2_inbound_field '.listen_port')
+    if ! [[ "$hy2_port" =~ ^[0-9]+$ ]]; then
+        red "读取 Hysteria2 端口失败，无法设置端口跳跃"; return 1
+    fi
+    command_exists iptables || { red "未检测到 iptables，无法设置端口跳跃"; return 1; }
+    dport="${range/-/:}"
+    if ! { iptables -t nat -N "$HY2_HOP_CHAIN" 2>/dev/null || iptables -t nat -F "$HY2_HOP_CHAIN" 2>/dev/null; }; then
+        red "无法操作 iptables nat 表（容器 / 内核可能不支持 nat）"; return 1
+    fi
+    if ! iptables -t nat -A "$HY2_HOP_CHAIN" -p udp --dport "$dport" -j REDIRECT --to-ports "$hy2_port" 2>/dev/null; then
+        red "添加 REDIRECT 规则失败（可能缺少 xt_REDIRECT 模块）"; return 1
+    fi
+    if ! iptables -t nat -C PREROUTING -j "$HY2_HOP_CHAIN" 2>/dev/null; then
+        iptables -t nat -I PREROUTING -j "$HY2_HOP_CHAIN" 2>/dev/null \
+            || { red "挂载 PREROUTING 规则失败"; return 1; }
+    fi
+    # REDIRECT 发生在 INPUT 之前，INPUT 看到的目的端口已是 hy2 端口，放行 hy2 单端口即可，无需放行整个段。
+    _persist_iptables_rules 1 0
+    return 0
+}
+
+# 清理 REDIRECT 规则与自定义链（幂等）
+hy2_hop_remove() {
+    command_exists iptables || return 0
+    while iptables -t nat -D PREROUTING -j "$HY2_HOP_CHAIN" 2>/dev/null; do :; done
+    iptables -t nat -F "$HY2_HOP_CHAIN" 2>/dev/null
+    iptables -t nat -X "$HY2_HOP_CHAIN" 2>/dev/null
+    _persist_iptables_rules 1 0
+    return 0
+}
+
+# 节点链接里追加的参数，形如 &obfs=salamander&obfs-password=xxx&mport=20000-30000
+_hy2_link_extra() {
+    local t p hop extra=""
+    t=$(_hy2_inbound_field '.obfs.type')
+    p=$(_hy2_inbound_field '.obfs.password')
+    [ -n "$t" ] && [ -n "$p" ] && extra="&obfs=${t}&obfs-password=${p}"
+    hop=$(_hy2_hop_range_get)
+    [ -n "$hop" ] && extra="${extra}&mport=${hop}"
+    printf '%s' "$extra"
+}
+
+# 规则靠 iptables-save 落盘，重启后能否恢复取决于 netfilter-persistent
+_hy2_persist_hint() {
+    systemctl is-enabled netfilter-persistent &>/dev/null && return 0
+    yellow "提示：未检测到 netfilter-persistent，重启后端口跳跃规则可能丢失"
+    local ans
+    reading "是否现在安装 iptables-persistent？(y/N): " ans
+    if [[ "$ans" == [yY] ]]; then
+        if apt-get install -y iptables-persistent >/dev/null 2>&1; then
+            _persist_iptables_rules 1 1
+            green "iptables-persistent 已安装"
+        else
+            yellow "自动安装失败，请手动安装 iptables-persistent"
+        fi
+    fi
+}
+
+# 修改 hy2 入站的 obfs 并重启，失败自动回滚。用法：_hy2_set_obfs <salamander|gecko|off> [新密码]
+# 未指定新密码时沿用现有混淆密码，没有则随机生成。
+_hy2_set_obfs() {
+    local mode="$1" newpw="${2:-}" f="${conf_dir}/inbounds.json" bak pw rc=0
+    bak=$(mktemp) && cp "$f" "$bak" || { red "备份配置文件失败，已取消"; return 1; }
+
+    if [ "$mode" = off ]; then
+        jq '(.inbounds[] | select(.type=="hysteria2")) |= del(.obfs)' "$f" \
+            | write_json_atomic "$f" || rc=1
+    else
+        pw="$newpw"
+        [ -z "$pw" ] && pw=$(_hy2_inbound_field '.obfs.password')
+        [ -z "$pw" ] && pw=$(openssl rand -hex 16)
+        jq --arg t "$mode" --arg p "$pw" \
+            '(.inbounds[] | select(.type=="hysteria2")) |= (.obfs = {type: $t, password: $p})' \
+            "$f" | write_json_atomic "$f" || rc=1
+    fi
+    if [ $rc -ne 0 ]; then
+        rm -f "$bak"; red "配置写入失败"; return 1
+    fi
+
+    if restart_singbox; then
+        rm -f "$bak"
+        return 0
+    fi
+    yellow "sing-box 重启失败，正在回滚混淆配置…"
+    mv "$bak" "$f"
+    if restart_singbox; then
+        red "已回滚到修改前的配置，请排查后重试"
+    else
+        red "回滚后服务仍未启动，请检查：journalctl -u sing-box -n 50 --no-pager"
+    fi
+    return 1
+}
+
+# 开启 / 修改端口跳跃（交互）。成功返回 0，提示信息由调用方在刷新节点后输出
+_hy2_hop_enable() {
+    command_exists iptables || { red "未检测到 iptables，无法设置端口跳跃"; return 1; }
+
+    local cur input range s e conflicts old_content=""
+    cur=$(_hy2_hop_range_get)
+    reading "\n请输入跳跃端口段（起始-结束，回车默认 ${cur:-$HY2_HOP_DEFAULT_RANGE}）: " input
+    range="${input:-${cur:-$HY2_HOP_DEFAULT_RANGE}}"
+    range="${range//[[:space:]]/}"
+    range="${range//:/-}"
+    if ! [[ "$range" =~ ^[0-9]{1,5}-[0-9]{1,5}$ ]]; then
+        red "格式无效，应为 起始-结束，例如 20000-30000"; return 1
+    fi
+    s=$((10#${range%-*})); e=$((10#${range#*-}))
+    if (( s < 1024 || e > 65535 || s >= e )); then
+        red "端口段无效（要求 1024 ≤ 起始 < 结束 ≤ 65535）"; return 1
+    fi
+
+    conflicts=$(_hy2_hop_conflicts "$s" "$e")
+    if [ -n "$conflicts" ]; then
+        red "该端口段内已有其他 UDP 服务占用端口：$(echo $conflicts)"
+        red "REDIRECT 会劫持这些端口的入站 UDP，请换一个不含它们的段"
+        return 1
+    fi
+
+    [ -f "$hy2_hop_file" ] && old_content=$(cat "$hy2_hop_file")
+    printf 'HOP_RANGE=%s-%s\n' "$s" "$e" > "$hy2_hop_file" && chmod 600 "$hy2_hop_file"
+    if ! hy2_hop_apply; then
+        red "端口跳跃规则应用失败，已回退"
+        if [ -n "$old_content" ]; then
+            printf '%s\n' "$old_content" > "$hy2_hop_file"
+            hy2_hop_apply >/dev/null 2>&1
+        else
+            rm -f "$hy2_hop_file"
+            hy2_hop_remove
+        fi
+        return 1
+    fi
+    _hy2_persist_hint
+    return 0
+}
+
+_hy2_ext_pause() {
+    read -n1 -s -r -p $'\033[1;91m按任意键返回…\033[0m' || return 1
+    echo ""
+}
+
+manage_hy2_ext() {
+    check_singbox &>/dev/null
+    [ $? -eq 2 ] && { yellow "sing-box 尚未安装！"; sleep 1; return 0; }
+
+    local choice obfs_t hop hy2_port mode ans
+    while true; do
+        obfs_t=$(_hy2_inbound_field '.obfs.type')
+        hop=$(_hy2_hop_range_get)
+        hy2_port=$(_hy2_inbound_field '.listen_port')
+
+        clear; echo ""
+        green "=== Hysteria2 混淆 / 端口跳跃 ===\n"
+        if [ -n "$obfs_t" ]; then
+            green  "混淆:     已开启（${obfs_t}）"
+        else
+            yellow "混淆:     未开启"
+        fi
+        if [ -n "$hop" ]; then
+            green  "端口跳跃: 已开启（UDP ${hop} → ${hy2_port}）"
+        else
+            yellow "端口跳跃: 未开启"
+        fi
+        echo ""
+        green  "1. 开启 / 切换混淆：Salamander（兼容性好）"
+        green  "2. 开启 / 切换混淆：Gecko（实验性，需客户端支持）"
+        green  "3. 关闭混淆"
+        green  "4. 重置混淆密码"
+        skyblue "————"
+        green  "5. 开启 / 修改端口跳跃"
+        green  "6. 关闭端口跳跃"
+        purple "0. 返回主菜单"
+        skyblue "————"
+        reading "\n请输入选择: " choice
+
+        case "$choice" in
+            1|2)
+                if [ "$choice" = 1 ]; then mode=salamander; else mode=gecko; fi
+                if [ "$obfs_t" = "$mode" ]; then
+                    yellow "混淆已是 ${mode}，无需修改"; sleep 1; continue
+                fi
+                if [ "$mode" = gecko ] && ! _sb_ver_ge 1.14.0; then
+                    red "Gecko 需要 sing-box ≥ 1.14.0，请先在主菜单「8. 升级 sing-box」升级"; sleep 2; continue
+                fi
+                yellow "\n开启 / 切换混淆后，所有客户端必须同步更新节点链接，否则无法连接。"
+                if [ "$mode" = gecko ]; then
+                    yellow "Gecko 需要客户端内核支持（如 sing-box ≥ 1.14、Hysteria ≥ 2.9.2），不支持的客户端可能直接丢弃该节点。"
+                fi
+                reading "确认继续？(y/N): " ans
+                [[ "$ans" != [yY] ]] && { purple "已取消"; sleep 1; continue; }
+                if _hy2_set_obfs "$mode"; then
+                    get_info
+                    green "\nHysteria2 混淆已设置为：${mode}，请更新客户端节点\n"
+                fi
+                _hy2_ext_pause || return 0
+                ;;
+            3)
+                [ -z "$obfs_t" ] && { yellow "混淆当前未开启"; sleep 1; continue; }
+                yellow "\n关闭混淆后，仍使用混淆参数的客户端将无法连接，需更新节点链接。"
+                reading "确认关闭？(y/N): " ans
+                [[ "$ans" != [yY] ]] && { purple "已取消"; sleep 1; continue; }
+                if _hy2_set_obfs off; then
+                    get_info
+                    green "\nHysteria2 混淆已关闭\n"
+                fi
+                _hy2_ext_pause || return 0
+                ;;
+            4)
+                [ -z "$obfs_t" ] && { yellow "请先开启混淆"; sleep 1; continue; }
+                yellow "\n重置密码后，所有客户端必须同步更新节点链接，否则无法连接。"
+                reading "确认重置？(y/N): " ans
+                [[ "$ans" != [yY] ]] && { purple "已取消"; sleep 1; continue; }
+                if _hy2_set_obfs "$obfs_t" "$(openssl rand -hex 16)"; then
+                    get_info
+                    green "\n混淆密码已重置，请更新客户端节点\n"
+                fi
+                _hy2_ext_pause || return 0
+                ;;
+            5)
+                if _hy2_hop_enable; then
+                    get_info
+                    green "\n端口跳跃已启用：UDP $(_hy2_hop_range_get) → ${hy2_port}（节点链接已带 mport 参数）\n"
+                fi
+                _hy2_ext_pause || return 0
+                ;;
+            6)
+                [ -z "$hop" ] && { yellow "端口跳跃当前未开启"; sleep 1; continue; }
+                hy2_hop_remove
+                rm -f "$hy2_hop_file"
+                get_info
+                green "\n端口跳跃已关闭，服务端 REDIRECT 规则已清理；仍使用跳跃段的客户端需更新节点链接\n"
+                _hy2_ext_pause || return 0
+                ;;
+            0) return 0 ;;
+            *) red "无效选项！"; sleep 1 ;;
+        esac
+    done
+}
 
 # ── 安装核心 ──────────────────────────────────────
 install_singbox() {
@@ -599,6 +899,21 @@ EOF
             chmod 600 "${work_dir}/cf.env"
         fi
         [ -f "${backup_dir}/argo_proto" ] && cp "${backup_dir}/argo_proto" "${argo_proto_file}"
+        # Hysteria2 混淆：inbounds.json 按模板重新生成，obfs 段需单独从备份取回
+        local _bk_obfs
+        _bk_obfs=$(jq -c '.inbounds[] | select(.type=="hysteria2") | .obfs // empty' "${backup_dir}/inbounds.json" 2>/dev/null)
+        if [ -n "$_bk_obfs" ]; then
+            if jq --argjson o "$_bk_obfs" '(.inbounds[] | select(.type=="hysteria2")) |= (.obfs = $o)' \
+                "${conf_dir}/inbounds.json" | write_json_atomic "${conf_dir}/inbounds.json"; then
+                green "已恢复 Hysteria2 混淆配置"
+            else
+                yellow "Hysteria2 混淆配置恢复失败，可安装后到菜单 15 重新开启"
+            fi
+        fi
+        # Hysteria2 端口跳跃：只恢复跳跃段，REDIRECT 规则在 do_install 末尾（防火墙配置之后）重建
+        if [ -f "${backup_dir}/hy2_hop.env" ]; then
+            cp "${backup_dir}/hy2_hop.env" "$hy2_hop_file" && chmod 600 "$hy2_hop_file"
+        fi
         # XHTTP-Argo（xray）：只恢复配置（端口/UUID/path），二进制与服务由 do_install 中的 restore_xhttp_argo 重建
         if [ -s "${backup_dir}/xray-config.json" ]; then
             mkdir -p "$xray_dir" && chmod 700 "$xray_dir"
@@ -869,6 +1184,9 @@ get_info() {
         hy2_password="$uuid"
     fi
 
+    local hy2_extra
+    hy2_extra=$(_hy2_link_extra)
+
     fingerprint=$(get_hy2_fingerprint)
     if [ -z "$fingerprint" ]; then
         red "证书读取失败，无法生成节点信息（请检查 ${work_dir}/cert.pem 是否存在）"
@@ -885,7 +1203,7 @@ get_info() {
     if [ -z "$argodomain" ]; then
         yellow "未检测到固定隧道域名，VLESS 节点暂不可用，请先配置 Argo 固定隧道\n"
         cat > "${client_dir}" << EOF
-hysteria2://${hy2_password}@${server_ip}:${hy2_port}?sni=bing.com&pinSHA256=${fingerprint}&alpn=h3#${node_prefix} hy2
+hysteria2://${hy2_password}@${server_ip}:${hy2_port}?sni=bing.com&pinSHA256=${fingerprint}&alpn=h3${hy2_extra}#${node_prefix} hy2
 EOF
     else
         green "\nArgo 域名：${argodomain}\n"
@@ -899,7 +1217,7 @@ EOF
         cat > "${client_dir}" << EOF
 vless://${uuid}@${CFIP}:${_port}?encryption=none&security=tls&sni=${argodomain}&fp=chrome&type=ws&host=${argodomain}&path=${encoded_path}#${node_prefix} argo
 
-hysteria2://${hy2_password}@${server_ip}:${hy2_port}?sni=bing.com&pinSHA256=${fingerprint}&alpn=h3#${node_prefix} hy2
+hysteria2://${hy2_password}@${server_ip}:${hy2_port}?sni=bing.com&pinSHA256=${fingerprint}&alpn=h3${hy2_extra}#${node_prefix} hy2
 EOF
     fi
 
@@ -1091,6 +1409,8 @@ change_config() {
 
             if restart_singbox; then
                 rm -f "$_hy2_bak"
+                # 端口跳跃的 REDIRECT 目标是 hy2 端口，端口变了必须重建
+                [ -f "$hy2_hop_file" ] && hy2_hop_apply
                 get_info
                 green "\nHysteria2 端口已修改为：${new_port}\n"
             else
@@ -2966,6 +3286,7 @@ _do_uninstall_core() {
         [ -f "${work_dir}/argo_token" ]      && cp "${work_dir}/argo_token"      "${backup_dir}/argo_token"
         [ -f "${work_dir}/argo_proto" ]      && cp "${work_dir}/argo_proto"      "${backup_dir}/argo_proto"
         [ -f "${work_dir}/protocols.list" ]  && cp "${work_dir}/protocols.list"  "${backup_dir}/protocols.list"
+        [ -f "$hy2_hop_file" ]               && cp "$hy2_hop_file"               "${backup_dir}/hy2_hop.env"
         [ -f "${work_dir}/protocols_acme.list" ] && cp "${work_dir}/protocols_acme.list" "${backup_dir}/protocols_acme.list"
         [ -d "${work_dir}/acme" ]      && cp -r "${work_dir}/acme"      "${backup_dir}/acme"
         [ -d "${work_dir}/.acme.sh" ]  && cp -r "${work_dir}/.acme.sh"  "${backup_dir}/.acme.sh"
@@ -3053,6 +3374,9 @@ _do_uninstall_core() {
             fi
         done < "${work_dir}/protocols.list"
     fi
+
+    # 清理端口跳跃的 nat 规则（无论是否保留配置：重装恢复时会重建）
+    hy2_hop_remove
 
     rm -rf "${work_dir}"
     [ -L /usr/bin/sb ] && rm -f /usr/bin/sb
@@ -3731,6 +4055,7 @@ menu() {
     echo   "==============="
     green  "13. 备用协议管理 (TUIC/Reality/AnyTLS)"
     green  "14. XHTTP-Argo 管理 (xray)"
+    green  "15. Hysteria2 混淆 / 端口跳跃"
     echo   "==============="
     red    "0. 退出脚本"
     echo   "==========="
@@ -4133,6 +4458,10 @@ do_install() {
         yellow "大陆域名拦截配置失败，已跳过（不影响核心功能）"
     fi
     setup_firewall_base
+    # 从备份恢复了端口跳跃配置时，在防火墙配置之后重建 REDIRECT 规则
+    if [ -f "$hy2_hop_file" ]; then
+        hy2_hop_apply && green "已恢复 Hysteria2 端口跳跃（UDP $(_hy2_hop_range_get)）"
+    fi
     # 备份里带有 XHTTP-Argo 配置时，重新安装 xray（端口/UUID/path 不变）
     if [ -s "$xray_conf" ] && [ ! -f "$xray_bin" ]; then
         restore_xhttp_argo || true
@@ -4203,7 +4532,7 @@ case "$1" in
     "")
         while true; do
             menu
-            reading "请输入选择(0-14): " choice
+            reading "请输入选择(0-15): " choice
             echo ""
             need_pause=true
             case "$choice" in
@@ -4248,8 +4577,9 @@ case "$1" in
                 14)
                     manage_xhttp_argo; need_pause=false
                     ;;
+                15) manage_hy2_ext;     need_pause=false ;;
                 0) exit 0 ;;
-                *) red "无效选项，请输入 0-14" ;;
+                *) red "无效选项，请输入 0-15" ;;
             esac
             [ "$need_pause" = true ] && { read -n1 -s -r -p $'\033[1;91m按任意键返回…\033[0m' || exit 0; }
             echo ""
