@@ -1,3 +1,6 @@
+# AI-Extra & Copilot 补充规则（Quantumult X 原生格式）
+
+# Claude / OpenAI 补充
 host-suffix, hcaptcha.com, AI优选
 host, challenges.cloudflare.com, AI优选
 host, api.statsig.com, AI优选
@@ -5,8 +8,17 @@ host-suffix, statsigapi.net, AI优选
 host-suffix, webpubsub.azure.com, AI优选
 host, anthropic.auth0.com, AI优选
 host, browser-intake-us5-datadoghq.com, AI优选
+
+# Copilot 完整规则（优先于远程 Microsoft 直连）
 host-suffix, githubcopilot.com, AI优选
 host, sydney.bing.com, AI优选
 host, edgeservices.bing.com, AI优选
-host, copilot.cloud.microsoft, AI优选
+host-suffix, cloud.microsoft, AI优选
+host-suffix, copilot.microsoft.com, AI优选
 host-suffix, m365copilot.com, AI优选
+host, substrate.office.com, AI优选
+host, ecs.office.com, AI优选
+host, graph.microsoft.com, AI优选
+host, titles.prod.mos.microsoft.com, AI优选
+host, messaging.engagement.office.com, AI优选
+host-suffix, powerapps.com, AI优选
