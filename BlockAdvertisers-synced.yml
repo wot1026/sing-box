@@ -1,5 +1,5 @@
 # 自动同步自 kelee.one
-# 更新时间: 2026-12-24 03:00:03
+# 更新时间: 2026-12-25 03:00:03
 # 插件: BlockAdvertisers
 # 模式: filter
 
@@ -11,16 +11,22 @@ description: |-
 
   ⚠️ 已移除拼多多(pinduoduo.com/pddpic.com/yangkeduo.com 等)相关 Rewrite 和 MitM 规则，并前置放行字节系HTTPDNS域名(dig.bdurl.net)以减少客户端异常重试，由脚本自动同步维护。
 open_url: ''
-author: 可莉🅥[https://github.com/luestr/ProxyResource/blob/main/README.md] (自用修改版，排除拼多多)
+author: 可莉🅥[http://10.0.0.5:3100/isous/ProxyResource/src/branch/main/README.md] (自用修改版，排除拼多多)
 homepage: https://hub.kelee.one
-icon: https://raw.githubusercontent.com/luestr/IconResource/main/Website_icon/120px/TencentAd.png
+icon: http://10.0.0.5:3100/isous/IconResource/raw/branch/main/Website_icon/120px/TencentAd.png
 dns: {}
 rules:
 - domain:
     match: dig.bdurl.net
     policy: DIRECT
+- domain:
+    match: '# 通用广告'
+    policy: REJECT
 - domain_keyword:
     match: adstrategy
+    policy: REJECT
+- domain:
+    match: '# 字节跳动广告'
     policy: REJECT
 - and:
     match:
@@ -96,11 +102,17 @@ rules:
 - domain_keyword:
     match: asiad.byteactivity
     policy: REJECT
+- domain:
+    match: '# 讯飞AI营销'
+    policy: REJECT
 - domain_keyword:
     match: iflyad.bj.openstorage.cn
     policy: REJECT
 - domain_keyword:
     match: bjimp.voiceads.cn
+    policy: REJECT
+- domain:
+    match: '# 美数科技'
     policy: REJECT
 - domain_suffix:
     match: 1rtb.net
@@ -108,23 +120,41 @@ rules:
 - domain_suffix:
     match: 1rtb.com
     policy: REJECT
+- domain:
+    match: '# 亿帆'
+    policy: REJECT
 - domain_suffix:
     match: yfanads.com
+    policy: REJECT
+- domain:
+    match: '# 嗨量科技 - 海贝巨量'
     policy: REJECT
 - domain_suffix:
     match: halomobi.com
     policy: REJECT
+- domain:
+    match: '# 维快网络 - ADHUB'
+    policy: REJECT
 - domain_suffix:
     match: hubcloud.com.cn
     policy: REJECT
+- domain:
+    match: '# InMobi - 邑盟信息技术（上海）有限公司'
+    policy: REJECT
 - domain_suffix:
     match: inmobi.cn
+    policy: REJECT
+- domain:
+    match: '# 北京锐讯灵通科技有限公司'
     policy: REJECT
 - domain_suffix:
     match: uyunad.com
     policy: REJECT
 - domain_suffix:
     match: puata.info
+    policy: REJECT
+- domain:
+    match: '# 快手联盟 - 广告服务商'
     policy: REJECT
 - domain:
     match: gdfp.gifshow.com
@@ -147,11 +177,20 @@ rules:
 - domain_suffix:
     match: adkwai.com
     policy: REJECT
+- domain:
+    match: '# SupersonicAds'
+    policy: REJECT
 - domain_suffix:
     match: supersonicads.com
     policy: REJECT
+- domain:
+    match: '# APPSAD'
+    policy: REJECT
 - domain_suffix:
     match: appsad.cn
+    policy: REJECT
+- domain:
+    match: '# 上海倍孜'
     policy: REJECT
 - domain_suffix:
     match: beizi.biz
@@ -186,8 +225,14 @@ rules:
 - domain_suffix:
     match: beizi.online
     policy: REJECT
+- domain:
+    match: '# 秒针系统 - 广告服务商'
+    policy: REJECT
 - domain_suffix:
     match: miaozhen.com
+    policy: REJECT
+- domain:
+    match: '# 艾狄墨搏 - 广告服务商'
     policy: REJECT
 - domain_suffix:
     match: admobile.top
@@ -207,11 +252,17 @@ rules:
 - domain_suffix:
     match: admobile.vip
     policy: REJECT
+- domain:
+    match: '# 上海游昆信息技术有限公司'
+    policy: REJECT
 - domain_suffix:
     match: yksdks.com
     policy: REJECT
 - domain_suffix:
     match: dutils.com
+    policy: REJECT
+- domain:
+    match: '# 袤博 - 广告服务商'
     policy: REJECT
 - domain:
     match: init.sms.mob.com
@@ -224,6 +275,9 @@ rules:
     policy: DIRECT
 - domain_suffix:
     match: mob.com
+    policy: REJECT
+- domain:
+    match: '# 极光 - 广告服务商'
     policy: REJECT
 - domain:
     match: smartop-sdkapi.jiguang.cn
@@ -239,6 +293,9 @@ rules:
     policy: REJECT
 - domain_suffix:
     match: jpush.io
+    policy: REJECT
+- domain:
+    match: '# 百度联盟 - 广告服务商'
     policy: REJECT
 - domain:
     match: afd.baidu.com
@@ -298,6 +355,9 @@ rules:
     match: union.baidu.com
     policy: REJECT
 - domain:
+    match: '# 腾讯'
+    policy: REJECT
+- domain:
     match: tdid.m.qq.com
     policy: REJECT
 - domain:
@@ -327,6 +387,9 @@ rules:
 - domain:
     match: ios.video.mpush.qq.com
     policy: REJECT
+- '# domain':
+    match: mazu.m.qq.com
+    policy: REJECT
 - domain:
     match: otheve.beacon.qq.com
     policy: REJECT
@@ -335,6 +398,9 @@ rules:
     policy: REJECT
 - domain:
     match: pgdt.ugdtimg.com
+    policy: REJECT
+- '# domain':
+    match: qzonestyle.gtimg.cn
     policy: REJECT
 - domain:
     match: qzs.gdtimg.com
@@ -415,6 +481,9 @@ rules:
     match: 47.110.187.87/32
     policy: REJECT
     no_resolve: true
+- domain:
+    match: '# 分秒网络'
+    policy: REJECT
 - domain_suffix:
     match: opadlink.com
     policy: REJECT
@@ -469,6 +538,9 @@ rules:
 - domain_suffix:
     match: statchannel.top
     policy: REJECT
+- domain:
+    match: '# 个推'
+    policy: REJECT
 - domain_suffix:
     match: getui.com
     policy: REJECT
@@ -477,6 +549,9 @@ rules:
     policy: REJECT
 - domain_suffix:
     match: igexin.com
+    policy: REJECT
+- domain:
+    match: '# 友盟'
     policy: REJECT
 - domain_suffix:
     match: umtrack.com
@@ -571,14 +646,26 @@ rules:
 - domain_suffix:
     match: umsns.com
     policy: REJECT
+- domain:
+    match: '# FUNLINK - 北京泛连科技'
+    policy: REJECT
 - domain_suffix:
     match: adfunlink.com
+    policy: REJECT
+- domain:
+    match: '# 天目 - 广告服务商'
     policy: REJECT
 - domain_suffix:
     match: tianmu.mobi
     policy: REJECT
+- domain:
+    match: '# 上海优比客思科技有限公司 - 广告服务商'
+    policy: REJECT
 - domain_suffix:
     match: ubixioe.com
+    policy: REJECT
+- domain:
+    match: '# 阿里巴巴'
     policy: REJECT
 - domain:
     match: ossgw.alicdn.com
@@ -621,6 +708,9 @@ rules:
         match: ut.taobao.com
     policy: REJECT
 - domain:
+    match: '# 阿里百川'
+    policy: REJECT
+- domain:
     match: baichuan-sdk.alicdn.com
     policy: REJECT
 - domain:
@@ -628,6 +718,9 @@ rules:
     policy: REJECT
 - domain:
     match: nbsdk-baichuan.alicdn.com
+    policy: REJECT
+- domain:
+    match: '# 阿里妈妈'
     policy: REJECT
 - domain:
     match: api.sm.cn
@@ -662,8 +755,17 @@ rules:
 - domain:
     match: arms-retcode.aliyuncs.com
     policy: REJECT
+- '# domain':
+    match: at.alicdn.com
+    policy: REJECT
+- domain:
+    match: '# 凡提科技（阿里系） - OneAD'
+    policy: REJECT
 - domain_suffix:
     match: iytcdn.com
+    policy: REJECT
+- domain:
+    match: '# 超级汇川'
     policy: REJECT
 - domain:
     match: huichuan.sm.cn
@@ -675,6 +777,9 @@ rules:
     match: api.sm.cn
     policy: REJECT
 - domain:
+    match: '# 网易'
+    policy: REJECT
+- domain:
     match: nex.163.com
     policy: REJECT
 - domain:
@@ -683,8 +788,14 @@ rules:
 - domain:
     match: gorgon.youdao.com
     policy: REJECT
+- domain:
+    match: '# 小米'
+    policy: REJECT
 - domain_suffix:
     match: ad.xiaomi.com
+    policy: REJECT
+- domain:
+    match: '# 美团'
     policy: REJECT
 - domain:
     match: al-log.d.meituan.net
@@ -702,6 +813,9 @@ rules:
     match: route-stats.d.meituan.net
     policy: REJECT
 - domain:
+    match: '# 京东'
+    policy: REJECT
+- domain:
     match: dsp-x.jd.com
     policy: REJECT
 - domain:
@@ -713,17 +827,32 @@ rules:
 - domain:
     match: janapi.jd.com
     policy: REJECT
+- '# domain':
+    match: dg.k.jd.com
+    policy: REJECT
+- domain:
+    match: '# 聚次方 - TopOn'
+    policy: REJECT
 - domain_suffix:
     match: toponadss.com
     policy: REJECT
 - domain_suffix:
     match: toponad.com
     policy: REJECT
+- domain:
+    match: '# 塔酷信息'
+    policy: REJECT
 - domain_suffix:
     match: motowoo.com
     policy: REJECT
 - domain:
+    match: '# 变现猫'
+    policy: REJECT
+- domain:
     match: guide2.bianxianmao.com
+    policy: REJECT
+- domain:
+    match: '# 章鱼移动'
     policy: REJECT
 - domain:
     match: sdk.zhangyuyidong.cn
@@ -734,38 +863,74 @@ rules:
 - domain_suffix:
     match: adintl.cn
     policy: REJECT
+- domain:
+    match: '# 上海泰之菩信息科技有限公司'
+    policy: REJECT
 - domain_suffix:
     match: adtaipo.com
+    policy: REJECT
+- domain:
+    match: '# 浙江翼信科技有限公司'
     policy: REJECT
 - domain_suffix:
     match: adx.yixin.im
     policy: REJECT
+- domain:
+    match: '# 天津快易科技有限公司'
+    policy: REJECT
 - domain_suffix:
     match: kuaiyiad.com
+    policy: REJECT
+- domain:
+    match: '# 天脉移动广告平台'
     policy: REJECT
 - domain_suffix:
     match: adtianmai.com
     policy: REJECT
+- domain:
+    match: '# 数萤技术'
+    policy: REJECT
 - domain_suffix:
     match: readgps.com
+    policy: REJECT
+- domain:
+    match: '# 方麟数字营销'
     policy: REJECT
 - domain_suffix:
     match: fanglinad.com
     policy: REJECT
+- domain:
+    match: '# 益起广告'
+    policy: REJECT
 - domain_suffix:
     match: 17admob.com
+    policy: REJECT
+- domain:
+    match: '# 北京上量优选科技有限公司'
     policy: REJECT
 - domain_suffix:
     match: slyxmobi.com
     policy: REJECT
+- domain:
+    match: '# 新义互联'
+    policy: REJECT
 - domain_suffix:
     match: mobrtb.com
+    policy: REJECT
+- domain:
+    match: '# 枫岚互联'
     policy: REJECT
 - domain_suffix:
     match: maplehaze.cn
     policy: REJECT
+- domain:
+    match: '# 北京腾云天下科技有限公司'
+    policy: REJECT
 - domain_suffix:
     match: lnk0.com
+    policy: REJECT
+- domain:
+    match: '# 布里奇信息科技有限公司'
     policy: REJECT
 - domain_suffix:
     match: bridgeoos.com
@@ -790,6 +955,9 @@ rules:
     policy: REJECT
 - domain_suffix:
     match: combocn.com
+    policy: REJECT
+- domain:
+    match: '# 北京数因科技有限公司'
     policy: REJECT
 - domain_suffix:
     match: beanxin.com
@@ -816,19 +984,37 @@ rules:
     match: iaddata.com
     policy: REJECT
 - domain:
+    match: '# 海南丽声影视文化传播有限公司'
+    policy: REJECT
+- domain:
     match: ad-evods.tianya.tv
+    policy: REJECT
+- domain:
+    match: '# 杭州推啊网络科技有限公司'
     policy: REJECT
 - domain_suffix:
     match: tuia.cn
     policy: REJECT
+- domain:
+    match: '# 上海旺脉信息科技集团有限公司'
+    policy: REJECT
 - domain_suffix:
     match: 66mobi.com
+    policy: REJECT
+- domain:
+    match: '# 深圳新度博望科技有限公司'
     policy: REJECT
 - domain_suffix:
     match: xdplt.com
     policy: REJECT
 - domain:
+    match: '# 中国银联'
+    policy: REJECT
+- domain:
     match: ads.cup.com.cn
+    policy: REJECT
+- domain:
+    match: '# Adjust'
     policy: REJECT
 - domain_suffix:
     match: adjust.com
@@ -838,6 +1024,9 @@ rules:
     policy: REJECT
 - domain_suffix:
     match: adjust.net.in
+    policy: REJECT
+- domain:
+    match: '# Google'
     policy: REJECT
 - domain:
     match: app-analytics-services.com
@@ -866,23 +1055,44 @@ rules:
 - domain_suffix:
     match: googlesyndication-cn.com
     policy: REJECT
+- domain:
+    match: '# 新多广告'
+    policy: REJECT
 - domain_suffix:
     match: xinduoad.com
+    policy: REJECT
+- domain:
+    match: '# 快易科技'
     policy: REJECT
 - domain_suffix:
     match: kuaiyiad.com
     policy: REJECT
 - domain:
+    match: '# 封狐信息'
+    policy: REJECT
+- domain:
     match: statis.miwuad.com
+    policy: REJECT
+- domain:
+    match: '# Sigmob'
     policy: REJECT
 - domain_suffix:
     match: sigmob.cn
     policy: REJECT
+- domain:
+    match: '# 互裕科技'
+    policy: REJECT
 - domain_suffix:
     match: richmob.cn
     policy: REJECT
+- domain:
+    match: '# 旺脉信息'
+    policy: REJECT
 - domain_suffix:
     match: 66mobi.com
+    policy: REJECT
+- domain:
+    match: '# 佳量动力'
     policy: REJECT
 - domain:
     match: ad.shunchangzhixing.com
@@ -891,10 +1101,16 @@ rules:
     match: redirect.shunchangzhixing.com
     policy: REJECT
 - domain:
+    match: '# 北京享点科技有限公司'
+    policy: REJECT
+- domain:
     match: api.touch-moblie.com
     policy: REJECT
 - domain_suffix:
     match: api.touch-moblie.com
+    policy: REJECT
+- domain:
+    match: '# 北京小川科技有限公司'
     policy: REJECT
 - domain:
     match: mercury-gateway.ixiaochuan.cn
@@ -902,26 +1118,50 @@ rules:
 - domain:
     match: adapi.izuiyou.com
     policy: REJECT
+- domain:
+    match: '# 多盟'
+    policy: REJECT
 - domain_suffix:
     match: domob.cn
+    policy: REJECT
+- domain:
+    match: '# 旺脉科技'
     policy: REJECT
 - domain_suffix:
     match: adwangmai.com
     policy: REJECT
+- domain:
+    match: '# 亿典'
+    policy: REJECT
 - domain_suffix:
     match: bxsnews.com
+    policy: REJECT
+- domain:
+    match: '# 易量跃动'
     policy: REJECT
 - domain_suffix:
     match: ranfenghd.com
     policy: REJECT
+- domain:
+    match: '# 秒针'
+    policy: REJECT
 - domain_suffix:
     match: miaozhen.com
+    policy: REJECT
+- domain:
+    match: '# 贵士移动'
     policy: REJECT
 - domain_suffix:
     match: qchannel01.cn
     policy: REJECT
+- domain:
+    match: '# 米漫Mix-Mind'
+    policy: REJECT
 - domain_suffix:
     match: ad.xelements.cn
+    policy: REJECT
+- domain:
+    match: '# 萃弈TradeDesk'
     policy: REJECT
 - domain_suffix:
     match: adsrvr.cn
@@ -929,20 +1169,38 @@ rules:
 - domain_suffix:
     match: adsrvr.org
     policy: REJECT
+- domain:
+    match: '# 泛为Fancy'
+    policy: REJECT
 - domain_suffix:
     match: fancydsp.com
+    policy: REJECT
+- domain:
+    match: '# 星讯 - 星讯互动（北京）科技有限公司、轩辰文化传媒有限公司'
     policy: REJECT
 - domain_suffix:
     match: xcultur.com
     policy: REJECT
+- domain:
+    match: '# 倍业科技'
+    policy: REJECT
 - domain_suffix:
     match: bayescom.com
+    policy: REJECT
+- domain:
+    match: '# 北京创聚科技有限公司'
     policy: REJECT
 - domain_suffix:
     match: etoolads.cn
     policy: REJECT
 - domain:
+    match: '# 北京硬核聚视科技有限公司'
+    policy: REJECT
+- domain:
     match: ad.aggrxinc.com
+    policy: REJECT
+- domain:
+    match: '# 芒拓网络 - Menta'
     policy: REJECT
 - domain_suffix:
     match: mentamob.com
@@ -950,8 +1208,14 @@ rules:
 - domain_suffix:
     match: advlion.com
     policy: REJECT
+- domain:
+    match: '# 上海领页'
+    policy: REJECT
 - domain_suffix:
     match: shanghailingye.cn
+    policy: REJECT
+- domain:
+    match: '# 神蓍科技 - AdSet'
     policy: REJECT
 - domain_suffix:
     match: shenshiads.com
@@ -965,23 +1229,44 @@ rules:
 - domain_suffix:
     match: kuaichuanad.com
     policy: REJECT
+- domain:
+    match: '# 酷盈广告 - 广州数链通信息技术有限公司'
+    policy: REJECT
 - domain_suffix:
     match: statisticslinks.com
     policy: REJECT
 - domain:
+    match: '# 作业帮'
+    policy: REJECT
+- domain:
     match: adx.zuoyebang.com
+    policy: REJECT
+- domain:
+    match: '# 畅行未来'
     policy: REJECT
 - domain_suffix:
     match: cxwlad.com
     policy: REJECT
+- domain:
+    match: '# 华夏乐游 - BeetleMob / X-Mob'
+    policy: REJECT
 - domain_suffix:
     match: ad.gameley.com
+    policy: REJECT
+- domain:
+    match: '# 邑维广告'
     policy: REJECT
 - domain_suffix:
     match: yiweiads.com
     policy: REJECT
+- domain:
+    match: '# 趣小猫'
+    policy: REJECT
 - domain_suffix:
     match: adx.52qumao.com
+    policy: REJECT
+- domain:
+    match: '# 杭州极准网络科技有限公司'
     policy: REJECT
 - domain_suffix:
     match: hzjizhun.cn
@@ -989,26 +1274,50 @@ rules:
 - domain_suffix:
     match: hzjizhun.com
     policy: REJECT
+- domain:
+    match: '# 武汉元气智广科技有限公司 - 南瓜SDK'
+    policy: REJECT
 - domain_suffix:
     match: sogaha.cn
+    policy: REJECT
+- domain:
+    match: '# 统一移动基础服务平台 - UMS'
     policy: REJECT
 - domain:
     match: zxid-m.mobileservice.cn
     policy: REJECT
 - domain:
+    match: '# 数字悦动 - AdGain'
+    policy: REJECT
+- domain:
     match: xadsmartget.adgain.cn
+    policy: REJECT
+- domain:
+    match: '# TradPlus'
     policy: REJECT
 - domain_suffix:
     match: tradplusad.com
     policy: REJECT
+- domain:
+    match: '# Fancy'
+    policy: REJECT
 - domain_suffix:
     match: fancyapi.com
+    policy: REJECT
+- domain:
+    match: '# MedPro'
     policy: REJECT
 - domain_suffix:
     match: medproad.com
     policy: REJECT
+- domain:
+    match: '# AppLovin'
+    policy: REJECT
 - domain_suffix:
     match: applovin.com
+    policy: REJECT
+- domain:
+    match: '# Unity3D'
     policy: REJECT
 - domain_suffix:
     match: iads.unity3d.com
@@ -1019,23 +1328,44 @@ rules:
 - domain_suffix:
     match: unityads.unitychina.cn
     policy: REJECT
+- domain:
+    match: '# Tapjoy'
+    policy: REJECT
 - domain_suffix:
     match: tapjoy.com
+    policy: REJECT
+- domain:
+    match: '# Liftoff & Vungle'
     policy: REJECT
 - domain_suffix:
     match: vungle.com
     policy: REJECT
+- domain:
+    match: '# Moloco Ads'
+    policy: REJECT
 - domain_suffix:
     match: adsmoloco.com
+    policy: REJECT
+- domain:
+    match: '# Smadex Ads'
     policy: REJECT
 - domain_suffix:
     match: smadex.com
     policy: REJECT
+- domain:
+    match: '# Tapad'
+    policy: REJECT
 - domain_suffix:
     match: tapad.com
     policy: REJECT
+- domain:
+    match: '# Appier'
+    policy: REJECT
 - domain_suffix:
     match: adsappier.com
+    policy: REJECT
+- domain:
+    match: '# InMobi'
     policy: REJECT
 - domain_suffix:
     match: inmobi.com
@@ -1043,23 +1373,44 @@ rules:
 - domain_suffix:
     match: inmobicdn.net
     policy: REJECT
+- domain:
+    match: '# AppsFlyer'
+    policy: REJECT
 - domain_suffix:
     match: appsflyersdk.com
+    policy: REJECT
+- domain:
+    match: '# AppLovin'
     policy: REJECT
 - domain_suffix:
     match: applvn.com
     policy: REJECT
+- domain:
+    match: '# Moloco'
+    policy: REJECT
 - domain_suffix:
     match: moloco.com
+    policy: REJECT
+- domain:
+    match: '# RayJump'
     policy: REJECT
 - domain_suffix:
     match: rayjump.com
     policy: REJECT
+- domain:
+    match: '# RixEngine'
+    policy: REJECT
 - domain_suffix:
     match: rixengine.com
     policy: REJECT
+- domain:
+    match: '# Amazon'
+    policy: REJECT
 - domain_suffix:
     match: amazon-adsystem.com
+    policy: REJECT
+- domain:
+    match: '# Skarb'
     policy: REJECT
 - domain_suffix:
     match: skarb.club
@@ -1067,20 +1418,35 @@ rules:
 - domain_suffix:
     match: skarb.work
     policy: REJECT
+- domain:
+    match: '# Amplitude'
+    policy: REJECT
 - domain_suffix:
     match: amplitude.com
+    policy: REJECT
+- domain:
+    match: '# FIVE'
     policy: REJECT
 - domain_suffix:
     match: fivecdm.com
     policy: REJECT
+- domain:
+    match: '# DoubleVerify'
+    policy: REJECT
 - domain_suffix:
     match: doubleverify.com
+    policy: REJECT
+- domain:
+    match: '# ToBid'
     policy: REJECT
 - domain_suffix:
     match: tobidad.cn
     policy: REJECT
 - domain_suffix:
     match: tobidad.com
+    policy: REJECT
+- domain:
+    match: '# Meta'
     policy: REJECT
 - domain:
     match: ep7.facebook.com
