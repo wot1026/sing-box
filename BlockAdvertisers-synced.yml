@@ -1,5 +1,5 @@
 # 自动同步自 kelee.one
-# 更新时间: 2026-12-25 03:00:03
+# 更新时间: 2026-12-26 03:00:03
 # 插件: BlockAdvertisers
 # 模式: filter
 
@@ -13,7 +13,7 @@ description: |-
 open_url: ''
 author: 可莉🅥[http://10.0.0.5:3100/isous/ProxyResource/src/branch/main/README.md] (自用修改版，排除拼多多)
 homepage: https://hub.kelee.one
-icon: http://10.0.0.5:3100/isous/IconResource/raw/branch/main/Website_icon/120px/TencentAd.png
+icon: https://raw.githubusercontent.com/luestr/IconResource/main/Website_icon/120px/TencentAd.png
 dns: {}
 rules:
 - domain:
