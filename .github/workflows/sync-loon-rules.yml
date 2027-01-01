@@ -7,6 +7,7 @@ on:
       - "Direct-Custom.yaml"
       - "Reject-Custom.yaml"
       - "Known-Global.yaml"
+      - "AI-Extra.yaml"
       - "scripts/convert_to_surge.py"
       - "loon/Direct-Custom-Auto.list"
       - ".github/workflows/sync-loon-rules.yml"
@@ -34,7 +35,7 @@ jobs:
 
       - name: Convert YAML rule sets to Surge/Loon + Quantumult X formats
         run: |
-          for pair in Direct-Custom:direct Reject-Custom:reject Known-Global:proxy; do
+          for pair in Direct-Custom:direct Reject-Custom:reject Known-Global:proxy AI-Extra:AI优选; do
             name=${pair%%:*}; pol=${pair##*:}
             if [ -f "${name}.yaml" ]; then
               python3 scripts/convert_to_surge.py "${name}.yaml" "loon/${name}.list" \
