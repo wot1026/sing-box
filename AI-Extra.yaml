@@ -23,6 +23,5 @@ domain_suffix_set:
   # Copilot 完整规则
   - githubcopilot.com
   - cloud.microsoft
-  - copilot.microsoft.com
   - m365copilot.com
   - powerapps.com
