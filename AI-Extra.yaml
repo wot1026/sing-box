@@ -1,0 +1,28 @@
+# AI-Extra & Copilot 补充规则（源文件，Egern YAML 格式）
+# 由 GitHub Actions 自动转换为 loon/AI-Extra.list 与 quantumultx/AI-Extra.list
+# Copilot 部分须优先于远程 Microsoft 直连规则
+domain_set:
+  # Claude / OpenAI 补充
+  - challenges.cloudflare.com
+  - api.statsig.com
+  - anthropic.auth0.com
+  - browser-intake-us5-datadoghq.com
+  # Copilot 完整规则
+  - sydney.bing.com
+  - edgeservices.bing.com
+  - substrate.office.com
+  - ecs.office.com
+  - graph.microsoft.com
+  - titles.prod.mos.microsoft.com
+  - messaging.engagement.office.com
+domain_suffix_set:
+  # Claude / OpenAI 补充
+  - hcaptcha.com
+  - statsigapi.net
+  - webpubsub.azure.com
+  # Copilot 完整规则
+  - githubcopilot.com
+  - cloud.microsoft
+  - copilot.microsoft.com
+  - m365copilot.com
+  - powerapps.com
